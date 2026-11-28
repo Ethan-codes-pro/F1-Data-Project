@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <title>F1 season</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #191A1A;
+      --ink: #f4f1ea;
+      --muted: #b7b1a8;
+      --line: #3a3834;
+      --nav: 220px;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--ink);
+      font: 15px/1.45 "Avenir Next", "Segoe UI", sans-serif;
+    }
+    #nav {
+      position: fixed;
+      inset: 0 auto 0 0;
+      width: var(--nav);
+      padding: 20px 14px;
+      background: #121211;
+      border-right: 1px solid var(--line);
+      z-index: 4;
+    }
+    #nav p {
+      margin: 0 0 16px;
+      font-size: 13px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    #nav button {
+      display: block;
+      width: 100%;
+      margin: 0 0 8px;
+      text-align: left;
+    }
+    #nav button[aria-current="page"] {
+      border-color: #f4f1ea;
+      background: #2a2926;
+    }
+    .view {
+      min-height: 100%;
+      margin-left: var(--nav);
+    }
+    #view-dashboard { padding: 28px 28px 48px; }
+    #view-ontology { display: grid; grid-template-columns: 1fr 320px; height: 100vh; }
+    #view-ontology[hidden], #view-dashboard[hidden] { display: none; }
+    #graph { position: relative; min-width: 0; height: 100%; }
+    #panel {
+      position: relative;
+      z-index: 2;
+      height: 100%;
+      overflow: auto;
+      padding: 14px;
+      background: rgba(25, 26, 26, 0.96);
+      border-left: 1px solid var(--line);
+    }
+    h1 { margin: 0 0 4px; font-size: 28px; font-weight: 600; }
+    h2 { margin: 0 0 10px; font-size: 16px; font-weight: 600; }
+    .walk-label, label {
+      display: block;
+      margin: 12px 0 6px;
+      color: var(--muted);
+      font-size: 12px;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    #walks { display: flex; flex-wrap: wrap; gap: 6px; }
+    button, select {
+      border: 1px solid var(--line);
+      background: transparent;
+      color: var(--ink);
+      font: inherit;
+      padding: 6px 8px;
+      cursor: pointer;
+    }
+    button[aria-pressed="true"] {
+      border-color: #f4f1ea;
+      background: #2a2926;
+    }
+    textarea {
+      width: 100%;
+      resize: vertical;
+      min-height: 64px;
+      border: 1px solid var(--line);
+      background: #121211;
+      color: var(--ink);
+      font: inherit;
+      padding: 8px;
+    }
+    #ask-form button { margin-top: 8px; }
+    #samples { display: flex; flex-direction: column; gap: 6px; }
+    #samples button { text-align: left; font-size: 13px; }
+    #traversal { margin: 8px 0 0; padding-left: 18px; color: var(--ink); }
+    #traversal:empty { display: none; }
+    #answer, #ask-status, #walk-status, .note {
+      margin: 8px 0 0;
+      color: var(--muted);
+      white-space: pre-wrap;
+    }
+    #answer:empty, #ask-status:empty { display: none; }
+    #filters { display: flex; flex-wrap: wrap; gap: 16px; margin: 18px 0 22px; }
+    #filters label { margin: 0 0 6px; }
+    .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    .kpi, .card {
+      border: 1px solid var(--line);
+      background: #141413;
+      padding: 14px;
+    }
+    .kpi strong { display: block; font-size: 28px; line-height: 1.1; }
+    .kpi span, .card .note { color: var(--muted); font-size: 13px; }
+    .board {
+      display: grid;
+      grid-template-columns: 1.1fr 0.9fr;
+      gap: 12px;
+      margin-top: 12px;
+    }
+    .timeline { list-style: none; margin: 0; padding: 0; max-height: 420px; overflow: auto; }
+    .timeline li { padding: 8px 0; border-bottom: 1px solid var(--line); }
+    .timeline .when { color: var(--muted); font-size: 13px; }
+    .cancelled { color: #e15b54; }
+    .chart-frame {
+      position: relative;
+      width: 100%;
+      height: 280px;
+    }
+    .chart-frame.tall { height: 420px; }
+    .chart-frame canvas {
+      position: absolute;
+      inset: 0;
+      width: 100% !important;
+      height: 100% !important;
+    }
+    #winners { list-style: none; margin: 0; padding: 0; }
+    #winners li { padding: 6px 0; border-bottom: 1px solid var(--line); }
+    #tip {
+      position: fixed;
+      z-index: 5;
+      max-width: 320px;
+      padding: 10px 12px;
+      background: #121211;
+      border: 1px solid #5c574f;
+      color: var(--ink);
+      pointer-events: none;
+    }
+    #tip p { margin: 0 0 6px; }
+    #tip p:last-child { margin-bottom: 0; }
+    #tip .meta { color: var(--muted); font-size: 13px; }
+    #dash-status { color: #e15b54; }
+    @media (max-width: 980px) {
+      .kpis, .board { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <nav id="nav">
+    <p>F1 data</p>
+    <button type="button" data-view="dashboard" aria-current="page">Dashboard</button>
+    <button type="button" data-view="ontology">Ontology</button>
+  </nav>
+
+  <section id="view-dashboard" class="view">
+    <h1 id="season-title">Season</h1>
+    <p class="note" id="dash-status"></p>
+    <form id="filters">
+      <div>
+        <label for="year">Season</label>
+        <select id="year" name="year"></select>
+      </div>
+      <div>
+        <label for="meeting">Meeting</label>
+        <select id="meeting" name="meeting">
+          <option value="">All weekends</option>
+        </select>
+      </div>
+      <div>
+        <label for="session-type">Session type</label>
+        <select id="session-type" name="session-type">
+          <option value="">All types</option>
+        </select>
+      </div>
+    </form>
+    <div class="kpis">
+      <div class="kpi"><strong id="count-meetings">—</strong><span>Meetings</span></div>
+      <div class="kpi"><strong id="count-sessions">—</strong><span>Sessions</span></div>
+      <div class="kpi"><strong id="count-drivers">—</strong><span>Drivers</span></div>
+      <div class="kpi"><strong id="count-results">—</strong><span>Classified results</span></div>
+    </div>
+    <div class="board">
+      <article class="card">
+        <h2>Meetings</h2>
+        <ul class="timeline" id="timeline"></ul>
+      </article>
+      <article class="card">
+        <h2>Points this round</h2>
+        <p class="note" id="places-note"></p>
+        <div class="chart-frame tall"><canvas id="places-chart"></canvas></div>
+      </article>
+      <article class="card">
+        <h2>Championship points</h2>
+        <p class="note" id="standings-note"></p>
+        <div class="chart-frame"><canvas id="standings-chart"></canvas></div>
+      </article>
+      <article class="card">
+        <h2>Race winners</h2>
+        <p class="note" id="winners-note"></p>
+        <ul id="winners"></ul>
+      </article>
+    </div>
+  </section>
+
+  <section id="view-ontology" class="view" hidden>
+    <div id="graph"></div>
+    <aside id="panel">
+      <h1>Ontology</h1>
+      <p class="walk-label">Highlight walk</p>
+      <div id="walks"></div>
+      <p id="walk-status"></p>
+      <p class="walk-label">Sample traversals</p>
+      <div id="samples"></div>
+      <form id="ask-form">
+        <label for="question">Ask the ontology</label>
+        <textarea id="question" name="question" placeholder="Which races are in this season?"></textarea>
+        <button type="submit">Ask</button>
+      </form>
+      <p id="ask-status"></p>
+      <p id="answer"></p>
+      <ol id="traversal"></ol>
+    </aside>
+  </section>
+  <div id="tip" hidden></div>
+  <script type="module" src="./shell.js"></script>
+</body>
+</html>

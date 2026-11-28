@@ -1,0 +1,7 @@
+httpx
+supabase>=2.0.0
+python-dotenv
+pandas
+matplotlib
+jupyter
+tenacity

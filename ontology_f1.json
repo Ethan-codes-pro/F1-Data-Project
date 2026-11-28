@@ -1,0 +1,1303 @@
+{
+  "meta": {
+    "name": "F1 race debrief",
+    "version": "f1-v2",
+    "purpose": "A race-debrief ontology that links every conceptual node to OpenF1 data, supports four reader roles, and distinguishes race facts from ingestion metadata.",
+    "grain": "One row in a fact table is an event, sample, or classification for one session, driver, team, lap, stint, or pit stop.",
+    "identity_rules": [
+      "A Driver is session-scoped: identity is (session_key, driver_number).",
+      "A Team is session-scoped: identity is (session_key, team_name).",
+      "A Circuit is meeting-scoped: identity is meeting_key/circuit_key.",
+      "A Lap is identified by (session_key, driver_number, lap_number).",
+      "A Stint is identified by (session_key, driver_number, stint_number).",
+      "A PitStop is identified by (session_key, driver_number, date).",
+      "Time-series facts are identified by session, driver where applicable, and timestamp."
+    ],
+    "operational_tables": [
+      "openf1_api_responses",
+      "openf1_ingest_jobs"
+    ]
+  },
+
+  "layers": [
+    {
+      "id": "weekend",
+      "label": "Weekend",
+      "what": "Season, meeting, circuit, session, and weather context."
+    },
+    {
+      "id": "field",
+      "label": "Field",
+      "what": "Drivers, teams, grid, classification, and championship standings."
+    },
+    {
+      "id": "race_craft",
+      "label": "Race craft",
+      "what": "Live position, gaps, overtakes, race control, and team radio."
+    },
+    {
+      "id": "car",
+      "label": "Car",
+      "what": "Laps, tyre stints, pit stops, onboard telemetry, and track location."
+    },
+    {
+      "id": "data_lineage",
+      "label": "Data lineage",
+      "what": "Ingest jobs and raw API responses that explain where each fact came from."
+    }
+  ],
+
+  "entities": [
+    {
+      "id": "Season",
+      "group": "weekend",
+      "table": "openf1_meetings",
+      "description": "A championship year inferred from the meetings held in that year.",
+      "key": "year",
+      "data": {
+        "source_table": "openf1_meetings",
+        "primary_key": ["year"],
+        "dimensions": ["year"],
+        "measures": [],
+        "derived_from": "DISTINCT year FROM openf1_meetings"
+      },
+      "attributes": ["year"]
+    },
+
+    {
+      "id": "Meeting",
+      "group": "weekend",
+      "table": "openf1_meetings",
+      "description": "One Grand Prix weekend: event, host country, circuit, dates, and cancellation status.",
+      "key": "meeting_key",
+      "data": {
+        "source_table": "openf1_meetings",
+        "primary_key": ["meeting_key"],
+        "foreign_keys": [
+          {"column": "circuit_key", "references": "Circuit.circuit_key"}
+        ],
+        "dimensions": [
+          "meeting_name", "meeting_official_name", "country_name", "country_code",
+          "country_key", "location", "circuit_key", "circuit_short_name",
+          "circuit_type", "gmt_offset", "is_cancelled"
+        ],
+        "measures": [],
+        "temporal": ["date_start", "date_end"]
+      },
+      "attributes": [
+        "meeting_key", "year", "meeting_name", "meeting_official_name",
+        "country_name", "country_code", "country_key", "country_flag",
+        "location", "circuit_key", "circuit_short_name", "circuit_type",
+        "circuit_image", "circuit_info_url", "date_start", "date_end",
+        "gmt_offset", "is_cancelled"
+      ]
+    },
+
+    {
+      "id": "Circuit",
+      "group": "weekend",
+      "table": "openf1_meetings",
+      "description": "The venue for a meeting. It is derived from meeting fields because OpenF1 does not provide a separate circuit table in this schema.",
+      "key": "circuit_key",
+      "data": {
+        "source_table": "openf1_meetings",
+        "primary_key": ["circuit_key"],
+        "dimensions": ["circuit_short_name", "circuit_type", "location", "country_name"],
+        "measures": [],
+        "derived_from": "DISTINCT circuit fields FROM openf1_meetings"
+      },
+      "attributes": [
+        "circuit_key", "circuit_short_name", "circuit_type",
+        "circuit_image", "circuit_info_url", "location", "country_name"
+      ]
+    },
+
+    {
+      "id": "Session",
+      "group": "weekend",
+      "table": "openf1_sessions",
+      "description": "One practice, qualifying, sprint, sprint qualifying, or race running within a meeting.",
+      "key": "session_key",
+      "data": {
+        "source_table": "openf1_sessions",
+        "primary_key": ["session_key"],
+        "foreign_keys": [
+          {"column": "meeting_key", "references": "Meeting.meeting_key"},
+          {"column": "circuit_key", "references": "Circuit.circuit_key"}
+        ],
+        "dimensions": [
+          "session_name", "session_type", "country_name", "country_code",
+          "location", "circuit_short_name", "gmt_offset", "is_cancelled"
+        ],
+        "measures": [],
+        "temporal": ["date_start", "date_end"]
+      },
+      "attributes": [
+        "session_key", "meeting_key", "year", "session_name", "session_type",
+        "country_name", "country_code", "country_key", "location",
+        "circuit_key", "circuit_short_name", "date_start", "date_end",
+        "gmt_offset", "is_cancelled"
+      ]
+    },
+
+    {
+      "id": "Weather",
+      "group": "weekend",
+      "table": "openf1_weather",
+      "description": "Environmental conditions at one timestamp during a session.",
+      "key": "session_key, date",
+      "data": {
+        "source_table": "openf1_weather",
+        "primary_key": ["session_key", "date"],
+        "foreign_keys": [
+          {"column": "session_key", "references": "Session.session_key"},
+          {"column": "meeting_key", "references": "Meeting.meeting_key"}
+        ],
+        "dimensions": [],
+        "measures": [
+          "air_temperature", "track_temperature", "humidity", "pressure",
+          "rainfall", "wind_direction", "wind_speed"
+        ],
+        "temporal": ["date"]
+      },
+      "attributes": [
+        "session_key", "date", "meeting_key", "air_temperature",
+        "track_temperature", "humidity", "pressure", "rainfall",
+        "wind_direction", "wind_speed"
+      ]
+    },
+
+    {
+      "id": "Driver",
+      "group": "field",
+      "table": "openf1_drivers",
+      "description": "A driver as entered in one session. The same real-world driver appears as separate session-scoped rows.",
+      "key": "session_key, driver_number",
+      "data": {
+        "source_table": "openf1_drivers",
+        "primary_key": ["session_key", "driver_number"],
+        "foreign_keys": [
+          {"column": "session_key", "references": "Session.session_key"},
+          {"column": "meeting_key", "references": "Meeting.meeting_key"}
+        ],
+        "dimensions": [
+          "first_name", "last_name", "full_name", "name_acronym",
+          "broadcast_name", "team_name", "team_colour", "country_code",
+          "headshot_url"
+        ],
+        "measures": [],
+        "teammate_rule": "Drivers sharing session_key and team_name are teammates."
+      },
+      "attributes": [
+        "session_key", "driver_number", "meeting_key", "first_name",
+        "last_name", "full_name", "name_acronym", "broadcast_name",
+        "team_name", "team_colour", "country_code", "headshot_url"
+      ]
+    },
+
+    {
+      "id": "Team",
+      "group": "field",
+      "table": "openf1_drivers",
+      "description": "The constructor entered in a session. It is derived from the driver rows, with team name and colour as its identity and presentation attributes.",
+      "key": "session_key, team_name",
+      "data": {
+        "source_table": "openf1_drivers",
+        "primary_key": ["session_key", "team_name"],
+        "foreign_keys": [
+          {"column": "session_key", "references": "Session.session_key"}
+        ],
+        "dimensions": ["team_name", "team_colour"],
+        "measures": [],
+        "derived_from": "DISTINCT team_name, team_colour FROM openf1_drivers"
+      },
+      "attributes": ["session_key", "team_name", "team_colour"]
+    },
+
+    {
+      "id": "StartingGrid",
+      "group": "field",
+      "table": "openf1_starting_grid",
+      "description": "A driver's starting position and qualifying-style lap time for a session.",
+      "key": "session_key, position",
+      "data": {
+        "source_table": "openf1_starting_grid",
+        "primary_key": ["session_key", "position"],
+        "foreign_keys": [
+          {"column": "session_key", "references": "Session.session_key"},
+          {"column": "meeting_key", "references": "Meeting.meeting_key"},
+          {"column": "driver_number", "references": "Driver.driver_number"}
+        ],
+        "dimensions": [],
+        "measures": ["position", "lap_duration"]
+      },
+      "attributes": [
+        "session_key", "position", "meeting_key", "driver_number", "lap_duration"
+      ]
+    },
+
+    {
+      "id": "SessionResult",
+      "group": "field",
+      "table": "openf1_session_result",
+      "description": "A driver's final classification in a session, including finish position, time or gap, laps completed, and DNF/DNS/DSQ status.",
+      "key": "session_key, driver_number",
+      "data": {
+        "source_table": "openf1_session_result",
+        "primary_key": ["session_key", "driver_number"],
+        "foreign_keys": [
+          {"column": "session_key", "references": "Session.session_key"},
+          {"column": "meeting_key", "references": "Meeting.meeting_key"},
+          {"column": "driver_number", "references": "Driver.driver_number"}
+        ],
+        "dimensions": ["dnf", "dns", "dsq"],
+        "measures": ["position", "number_of_laps"],
+        "json_fields": ["duration", "gap_to_leader"]
+      },
+      "attributes": [
+        "session_key", "driver_number", "meeting_key", "position", "duration",
+        "gap_to_leader", "number_of_laps", "dnf", "dns", "dsq"
+      ]
+    },
+
+    {
+      "id": "ChampionshipDriver",
+      "group": "field",
+      "table": "openf1_championship_drivers",
+      "description": "A driver's championship rank and points before and after the session.",
+      "key": "session_key, driver_number",
+      "data": {
+        "source_table": "openf1_championship_drivers",
+        "primary_key": ["session_key", "driver_number"],
+        "foreign_keys": [
+          {"column": "session_key", "references": "Session.session_key"},
+          {"column": "meeting_key", "references": "Meeting.meeting_key"},
+          {"column": "driver_number", "references": "Driver.driver_number"}
+        ],
+        "dimensions": [],
+        "measures": [
+          "position_start", "position_current",
+          "points_start", "points_current"
+        ],
+        "derived_measures": [
+          {"name": "points_delta", "formula": "points_current - points_start"},
+          {"name": "position_delta", "formula": "position_start - position_current"}
+        ]
+      },
+      "attributes": [
+        "session_key", "driver_number", "meeting_key", "position_start",
+        "position_current", "points_start", "points_current"
+      ]
+    },
+
+    {
+      "id": "ChampionshipTeam",
+      "group": "field",
+      "table": "openf1_championship_teams",
+      "description": "A constructor's championship rank and points before and after the session.",
+      "key": "session_key, team_name",
+      "data": {
+        "source_table": "openf1_championship_teams",
+        "primary_key": ["session_key", "team_name"],
+        "foreign_keys": [
+          {"column": "session_key", "references": "Session.session_key"},
+          {"column": "meeting_key", "references": "Meeting.meeting_key"},
+          {"column": "team_name", "references": "Team.team_name"}
+        ],
+        "dimensions": [],
+        "measures": [
+          "position_start", "position_current",
+          "points_start", "points_current"
+        ],
+        "derived_measures": [
+          {"name": "points_delta", "formula": "points_current - points_start"},
+          {"name": "position_delta", "formula": "position_start - position_current"}
+        ]
+      },
+      "attributes": [
+        "session_key", "team_name", "meeting_key", "position_start",
+        "position_current", "points_start", "points_current"
+      ]
+    },
+
+    {
+      "id": "Position",
+      "group": "race_craft",
+      "table": "openf1_position",
+      "description": "A driver's running position at a timestamp.",
+      "key": "session_key, driver_number, date",
+      "data": {
+        "source_table": "openf1_position",
+        "primary_key": ["session_key", "driver_number", "date"],
+        "foreign_keys": [
+          {"column": "session_key", "references": "Session.session_key"},
+          {"column": "meeting_key", "references": "Meeting.meeting_key"},
+          {"column": "driver_number", "references": "Driver.driver_number"}
+        ],
+        "dimensions": [],
+        "measures": ["position"],
+        "temporal": ["date"]
+      },
+      "attributes": [
+        "session_key", "driver_number", "date", "meeting_key", "position"
+      ]
+    },
+
+    {
+      "id": "Interval",
+      "group": "race_craft",
+      "table": "openf1_intervals",
+      "description": "A driver's gap to the car ahead and to the race leader at a timestamp.",
+      "key": "session_key, driver_number, date",
+      "data": {
+        "source_table": "openf1_intervals",
+        "primary_key": ["session_key", "driver_number", "date"],
+        "foreign_keys": [
+          {"column": "session_key", "references": "Session.session_key"},
+          {"column": "meeting_key", "references": "Meeting.meeting_key"},
+          {"column": "driver_number", "references": "Driver.driver_number"}
+        ],
+        "dimensions": [],
+        "measures": [],
+        "text_measures": ["interval", "gap_to_leader"],
+        "temporal": ["date"]
+      },
+      "attributes": [
+        "session_key", "driver_number", "date", "meeting_key",
+        "interval", "gap_to_leader"
+      ]
+    },
+
+    {
+      "id": "Overtake",
+      "group": "race_craft",
+      "table": "openf1_overtakes",
+      "description": "A pass from one driver to another, with the position contested and the timestamp.",
+      "key": "session_key, date, overtaking_driver_number, overtaken_driver_number",
+      "data": {
+        "source_table": "openf1_overtakes",
+        "primary_key": [
+          "session_key", "date",
+          "overtaking_driver_number", "overtaken_driver_number"
+        ],
+        "foreign_keys": [
+          {"column": "session_key", "references": "Session.session_key"},
+          {"column": "meeting_key", "references": "Meeting.meeting_key"},
+          {
+            "column": "overtaking_driver_number",
+            "references": "Driver.driver_number",
+            "role": "overtaker"
+          },
+          {
+            "column": "overtaken_driver_number",
+            "references": "Driver.driver_number",
+            "role": "overtaken"
+          }
+        ],
+        "dimensions": [],
+        "measures": ["position"],
+        "temporal": ["date"]
+      },
+      "attributes": [
+        "session_key", "date", "overtaking_driver_number",
+        "overtaken_driver_number", "meeting_key", "position"
+      ]
+    },
+
+    {
+      "id": "RaceControl",
+      "group": "race_craft",
+      "table": "openf1_race_control",
+      "description": "A race-control message, such as a flag, penalty, safety car, or track-limit note.",
+      "key": "session_key, date, category, message",
+      "data": {
+        "source_table": "openf1_race_control",
+        "primary_key": ["session_key", "date", "category", "message"],
+        "foreign_keys": [
+          {"column": "session_key", "references": "Session.session_key"},
+          {"column": "meeting_key", "references": "Meeting.meeting_key"},
+          {
+            "column": "driver_number",
+            "references": "Driver.driver_number",
+            "nullable": true
+          }
+        ],
+        "dimensions": ["category", "flag", "scope", "sector", "qualifying_phase"],
+        "measures": ["lap_number"],
+        "temporal": ["date"]
+      },
+      "attributes": [
+        "session_key", "date", "category", "message", "meeting_key",
+        "flag", "scope", "driver_number", "lap_number", "sector",
+        "qualifying_phase"
+      ]
+    },
+
+    {
+      "id": "TeamRadio",
+      "group": "race_craft",
+      "table": "openf1_team_radio",
+      "description": "A timestamped team-radio recording associated with one driver.",
+      "key": "session_key, driver_number, date",
+      "data": {
+        "source_table": "openf1_team_radio",
+        "primary_key": ["session_key", "driver_number", "date"],
+        "foreign_keys": [
+          {"column": "session_key", "references": "Session.session_key"},
+          {"column": "meeting_key", "references": "Meeting.meeting_key"},
+          {"column": "driver_number", "references": "Driver.driver_number"}
+        ],
+        "dimensions": [],
+        "measures": [],
+        "media": ["recording_url"],
+        "temporal": ["date"]
+      },
+      "attributes": [
+        "session_key", "driver_number", "date", "meeting_key", "recording_url"
+      ]
+    },
+
+    {
+      "id": "Lap",
+      "group": "car",
+      "table": "openf1_laps",
+      "description": "One driver's lap, with total and sector durations, speed-trap readings, segment data, and pit-out-lap status.",
+      "key": "session_key, driver_number, lap_number",
+      "data": {
+        "source_table": "openf1_laps",
+        "primary_key": ["session_key", "driver_number", "lap_number"],
+        "foreign_keys": [
+          {"column": "session_key", "references": "Session.session_key"},
+          {"column": "meeting_key", "references": "Meeting.meeting_key"},
+          {"column": "driver_number", "references": "Driver.driver_number"}
+        ],
+        "dimensions": ["is_pit_out_lap"],
+        "measures": [
+          "lap_duration", "duration_sector_1", "duration_sector_2",
+          "duration_sector_3", "i1_speed", "i2_speed", "st_speed"
+        ],
+        "array_fields": [
+          "segments_sector_1", "segments_sector_2", "segments_sector_3"
+        ],
+        "temporal": ["date_start"]
+      },
+      "attributes": [
+        "session_key", "driver_number", "lap_number", "meeting_key",
+        "date_start", "lap_duration", "duration_sector_1",
+        "duration_sector_2", "duration_sector_3", "i1_speed", "i2_speed",
+        "st_speed", "is_pit_out_lap", "segments_sector_1",
+        "segments_sector_2", "segments_sector_3"
+      ]
+    },
+
+    {
+      "id": "Stint",
+      "group": "car",
+      "table": "openf1_stints",
+      "description": "One continuous run on a tyre set, defined by compound, starting tyre age, and inclusive lap range.",
+      "key": "session_key, driver_number, stint_number",
+      "data": {
+        "source_table": "openf1_stints",
+        "primary_key": ["session_key", "driver_number", "stint_number"],
+        "foreign_keys": [
+          {"column": "session_key", "references": "Session.session_key"},
+          {"column": "meeting_key", "references": "Meeting.meeting_key"},
+          {"column": "driver_number", "references": "Driver.driver_number"}
+        ],
+        "dimensions": ["compound"],
+        "measures": ["lap_start", "lap_end", "tyre_age_at_start"],
+        "derived_measures": [
+          {"name": "stint_lap_count", "formula": "lap_end - lap_start + 1"}
+        ]
+      },
+      "attributes": [
+        "session_key", "driver_number", "stint_number", "meeting_key",
+        "compound", "lap_start", "lap_end", "tyre_age_at_start"
+      ]
+    },
+
+    {
+      "id": "PitStop",
+      "group": "car",
+      "table": "openf1_pit",
+      "description": "One pit stop, with stationary time, lane time, total pit time, and the lap on which it occurred.",
+      "key": "session_key, driver_number, date",
+      "data": {
+        "source_table": "openf1_pit",
+        "primary_key": ["session_key", "driver_number", "date"],
+        "foreign_keys": [
+          {"column": "session_key", "references": "Session.session_key"},
+          {"column": "meeting_key", "references": "Meeting.meeting_key"},
+          {"column": "driver_number", "references": "Driver.driver_number"}
+        ],
+        "dimensions": [],
+        "measures": [
+          "lap_number", "stop_duration", "lane_duration", "pit_duration"
+        ],
+        "temporal": ["date"]
+      },
+      "attributes": [
+        "session_key", "driver_number", "date", "meeting_key",
+        "lap_number", "stop_duration", "lane_duration", "pit_duration"
+      ]
+    },
+
+    {
+      "id": "CarData",
+      "group": "car",
+      "table": "openf1_car_data",
+      "description": "Onboard telemetry for a car at a timestamp: speed, RPM, gear, throttle, brake, and DRS state.",
+      "key": "session_key, driver_number, date",
+      "data": {
+        "source_table": "openf1_car_data",
+        "primary_key": ["session_key", "driver_number", "date"],
+        "foreign_keys": [
+          {"column": "session_key", "references": "Session.session_key"},
+          {"column": "meeting_key", "references": "Meeting.meeting_key"},
+          {"column": "driver_number", "references": "Driver.driver_number"}
+        ],
+        "dimensions": [],
+        "measures": ["speed", "rpm", "n_gear", "throttle", "brake", "drs"],
+        "temporal": ["date"],
+        "availability": "May be empty; downstream views must handle missing telemetry explicitly."
+      },
+      "attributes": [
+        "session_key", "driver_number", "date", "meeting_key",
+        "speed", "rpm", "n_gear", "throttle", "brake", "drs"
+      ]
+    },
+
+    {
+      "id": "Location",
+      "group": "car",
+      "table": "openf1_location",
+      "description": "A car's x, y, and z position on the track at a timestamp.",
+      "key": "session_key, driver_number, date",
+      "data": {
+        "source_table": "openf1_location",
+        "primary_key": ["session_key", "driver_number", "date"],
+        "foreign_keys": [
+          {"column": "session_key", "references": "Session.session_key"},
+          {"column": "meeting_key", "references": "Meeting.meeting_key"},
+          {"column": "driver_number", "references": "Driver.driver_number"}
+        ],
+        "dimensions": [],
+        "measures": ["x", "y", "z"],
+        "temporal": ["date"],
+        "availability": "May be empty; downstream views must handle missing location traces explicitly."
+      },
+      "attributes": [
+        "session_key", "driver_number", "date", "meeting_key",
+        "x", "y", "z"
+      ]
+    },
+
+    {
+      "id": "DataIngestJob",
+      "group": "data_lineage",
+      "table": "openf1_ingest_jobs",
+      "description": "The scheduled or executed attempt to load one OpenF1 endpoint request.",
+      "key": "id",
+      "data": {
+        "source_table": "openf1_ingest_jobs",
+        "primary_key": ["id"],
+        "foreign_keys": [],
+        "dimensions": ["endpoint", "status", "priority"],
+        "measures": ["attempts"],
+        "temporal": ["scheduled_at", "started_at", "completed_at"],
+        "json_fields": ["params", "last_error"]
+      },
+      "attributes": [
+        "id", "endpoint", "params", "params_fingerprint", "status",
+        "priority", "attempts", "last_error", "scheduled_at",
+        "started_at", "completed_at"
+      ]
+    },
+
+    {
+      "id": "ApiResponse",
+      "group": "data_lineage",
+      "table": "openf1_api_responses",
+      "description": "The raw response captured for an OpenF1 endpoint request, including HTTP status, row count, request parameters, and response body.",
+      "key": "id",
+      "data": {
+        "source_table": "openf1_api_responses",
+        "primary_key": ["id"],
+        "foreign_keys": [],
+        "dimensions": ["endpoint", "http_status"],
+        "measures": ["row_count"],
+        "temporal": ["fetched_at"],
+        "json_fields": ["params", "body"]
+      },
+      "attributes": [
+        "id", "endpoint", "request_url", "params", "params_fingerprint",
+        "http_status", "row_count", "body", "fetched_at"
+      ]
+    }
+  ],
+
+  "edges": [
+    {
+      "from": "Session",
+      "to": "Meeting",
+      "verb": "part_of",
+      "card": "N:1",
+      "join": {"session.meeting_key": "meeting.meeting_key"},
+      "roles": ["fan", "journalist", "race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "Meeting",
+      "to": "Season",
+      "verb": "part_of",
+      "card": "N:1",
+      "join": {"meeting.year": "season.year"},
+      "roles": ["fan", "journalist", "race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "Meeting",
+      "to": "Circuit",
+      "verb": "held_at",
+      "card": "N:1",
+      "join": {"meeting.circuit_key": "circuit.circuit_key"},
+      "roles": ["fan", "journalist", "race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "Session",
+      "to": "Circuit",
+      "verb": "held_at",
+      "card": "N:1",
+      "join": {"session.circuit_key": "circuit.circuit_key"},
+      "roles": ["fan", "journalist", "race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "Weather",
+      "to": "Session",
+      "verb": "part_of",
+      "card": "N:1",
+      "join": {"weather.session_key": "session.session_key"},
+      "roles": ["journalist", "race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "Driver",
+      "to": "Session",
+      "verb": "part_of",
+      "card": "N:1",
+      "join": {"driver.session_key": "session.session_key"},
+      "roles": ["fan", "journalist", "race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "Driver",
+      "to": "Team",
+      "verb": "races_for",
+      "card": "N:1",
+      "join": {
+        "driver.session_key": "team.session_key",
+        "driver.team_name": "team.team_name"
+      },
+      "roles": ["fan", "journalist", "race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "Driver",
+      "to": "Driver",
+      "verb": "teammate_of",
+      "card": "N:N",
+      "join": {
+        "driver.session_key": "driver.session_key",
+        "driver.team_name": "driver.team_name"
+      },
+      "constraint": "Exclude self-joins; drivers sharing session and team are teammates.",
+      "roles": ["fan", "journalist", "race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "StartingGrid",
+      "to": "Session",
+      "verb": "part_of",
+      "card": "N:1",
+      "join": {"starting_grid.session_key": "session.session_key"},
+      "roles": ["fan", "journalist", "race_engineer"]
+    },
+    {
+      "from": "StartingGrid",
+      "to": "Driver",
+      "verb": "maps_to",
+      "card": "N:1",
+      "join": {
+        "starting_grid.session_key": "driver.session_key",
+        "starting_grid.driver_number": "driver.driver_number"
+      },
+      "roles": ["fan", "journalist", "race_engineer"]
+    },
+    {
+      "from": "SessionResult",
+      "to": "Session",
+      "verb": "part_of",
+      "card": "N:1",
+      "join": {"session_result.session_key": "session.session_key"},
+      "roles": ["fan", "journalist", "race_engineer"]
+    },
+    {
+      "from": "SessionResult",
+      "to": "Driver",
+      "verb": "maps_to",
+      "card": "1:1",
+      "join": {
+        "session_result.session_key": "driver.session_key",
+        "session_result.driver_number": "driver.driver_number"
+      },
+      "roles": ["fan", "journalist", "race_engineer"]
+    },
+    {
+      "from": "SessionResult",
+      "to": "StartingGrid",
+      "verb": "compares_to",
+      "card": "1:1",
+      "join": {
+        "session_result.session_key": "starting_grid.session_key",
+        "session_result.driver_number": "starting_grid.driver_number"
+      },
+      "derived_measure": {
+        "name": "places_gained",
+        "formula": "starting_grid.position - session_result.position"
+      },
+      "roles": ["fan", "journalist", "race_engineer"]
+    },
+    {
+      "from": "ChampionshipDriver",
+      "to": "Session",
+      "verb": "part_of",
+      "card": "N:1",
+      "join": {"championship_driver.session_key": "session.session_key"},
+      "roles": ["fan", "journalist"]
+    },
+    {
+      "from": "ChampionshipDriver",
+      "to": "Driver",
+      "verb": "maps_to",
+      "card": "1:1",
+      "join": {
+        "championship_driver.session_key": "driver.session_key",
+        "championship_driver.driver_number": "driver.driver_number"
+      },
+      "roles": ["fan", "journalist"]
+    },
+    {
+      "from": "ChampionshipTeam",
+      "to": "Session",
+      "verb": "part_of",
+      "card": "N:1",
+      "join": {"championship_team.session_key": "session.session_key"},
+      "roles": ["fan", "journalist"]
+    },
+    {
+      "from": "ChampionshipTeam",
+      "to": "Team",
+      "verb": "maps_to",
+      "card": "1:1",
+      "join": {
+        "championship_team.session_key": "team.session_key",
+        "championship_team.team_name": "team.team_name"
+      },
+      "roles": ["fan", "journalist"]
+    },
+    {
+      "from": "Position",
+      "to": "Session",
+      "verb": "part_of",
+      "card": "N:1",
+      "join": {"position.session_key": "session.session_key"},
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "Position",
+      "to": "Driver",
+      "verb": "maps_to",
+      "card": "N:1",
+      "join": {
+        "position.session_key": "driver.session_key",
+        "position.driver_number": "driver.driver_number"
+      },
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "Interval",
+      "to": "Session",
+      "verb": "part_of",
+      "card": "N:1",
+      "join": {"interval.session_key": "session.session_key"},
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "Interval",
+      "to": "Driver",
+      "verb": "maps_to",
+      "card": "N:1",
+      "join": {
+        "interval.session_key": "driver.session_key",
+        "interval.driver_number": "driver.driver_number"
+      },
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "Overtake",
+      "to": "Session",
+      "verb": "part_of",
+      "card": "N:1",
+      "join": {"overtake.session_key": "session.session_key"},
+      "roles": ["fan", "journalist"]
+    },
+    {
+      "from": "Overtake",
+      "to": "Driver",
+      "verb": "overtakes",
+      "card": "N:1",
+      "join": {
+        "overtake.session_key": "driver.session_key",
+        "overtake.overtaking_driver_number": "driver.driver_number"
+      },
+      "roles": ["fan", "journalist"]
+    },
+    {
+      "from": "Overtake",
+      "to": "Driver",
+      "verb": "overtaken_by",
+      "card": "N:1",
+      "join": {
+        "overtake.session_key": "driver.session_key",
+        "overtake.overtaken_driver_number": "driver.driver_number"
+      },
+      "roles": ["fan", "journalist"]
+    },
+    {
+      "from": "RaceControl",
+      "to": "Session",
+      "verb": "part_of",
+      "card": "N:1",
+      "join": {"race_control.session_key": "session.session_key"},
+      "roles": ["fan", "journalist", "race_engineer"]
+    },
+    {
+      "from": "RaceControl",
+      "to": "Driver",
+      "verb": "maps_to",
+      "card": "N:1",
+      "join": {
+        "race_control.session_key": "driver.session_key",
+        "race_control.driver_number": "driver.driver_number"
+      },
+      "match": "when_present",
+      "roles": ["fan", "journalist", "race_engineer"]
+    },
+    {
+      "from": "TeamRadio",
+      "to": "Session",
+      "verb": "part_of",
+      "card": "N:1",
+      "join": {"team_radio.session_key": "session.session_key"},
+      "roles": ["fan", "journalist", "race_engineer"]
+    },
+    {
+      "from": "TeamRadio",
+      "to": "Driver",
+      "verb": "maps_to",
+      "card": "N:1",
+      "join": {
+        "team_radio.session_key": "driver.session_key",
+        "team_radio.driver_number": "driver.driver_number"
+      },
+      "roles": ["fan", "journalist", "race_engineer"]
+    },
+    {
+      "from": "Lap",
+      "to": "Session",
+      "verb": "part_of",
+      "card": "N:1",
+      "join": {"lap.session_key": "session.session_key"},
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "Lap",
+      "to": "Driver",
+      "verb": "maps_to",
+      "card": "N:1",
+      "join": {
+        "lap.session_key": "driver.session_key",
+        "lap.driver_number": "driver.driver_number"
+      },
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "Lap",
+      "to": "Stint",
+      "verb": "part_of",
+      "card": "N:1",
+      "join": {
+        "lap.session_key": "stint.session_key",
+        "lap.driver_number": "stint.driver_number"
+      },
+      "range_condition": "lap.lap_number BETWEEN stint.lap_start AND stint.lap_end",
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "Lap",
+      "to": "Weather",
+      "verb": "impacted_by",
+      "card": "N:1",
+      "join": {"lap.session_key": "weather.session_key"},
+      "temporal_match": {
+        "from": "lap.date_start",
+        "to": "weather.date",
+        "strategy": "nearest_prior_or_containing_sample"
+      },
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "Lap",
+      "to": "Position",
+      "verb": "contextualised_by",
+      "card": "N:1",
+      "join": {
+        "lap.session_key": "position.session_key",
+        "lap.driver_number": "position.driver_number"
+      },
+      "temporal_match": {
+        "from": "lap.date_start",
+        "to": "position.date",
+        "strategy": "nearest_prior"
+      },
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "Lap",
+      "to": "Interval",
+      "verb": "contextualised_by",
+      "card": "N:1",
+      "join": {
+        "lap.session_key": "interval.session_key",
+        "lap.driver_number": "interval.driver_number"
+      },
+      "temporal_match": {
+        "from": "lap.date_start",
+        "to": "interval.date",
+        "strategy": "nearest_prior"
+      },
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "Stint",
+      "to": "Driver",
+      "verb": "maps_to",
+      "card": "N:1",
+      "join": {
+        "stint.session_key": "driver.session_key",
+        "stint.driver_number": "driver.driver_number"
+      },
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "PitStop",
+      "to": "Driver",
+      "verb": "maps_to",
+      "card": "N:1",
+      "join": {
+        "pit.session_key": "driver.session_key",
+        "pit.driver_number": "driver.driver_number"
+      },
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "PitStop",
+      "to": "Stint",
+      "verb": "ends",
+      "card": "N:1",
+      "join": {
+        "pit.session_key": "stint.session_key",
+        "pit.driver_number": "stint.driver_number"
+      },
+      "condition": "pit.lap_number = stint.lap_end",
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "PitStop",
+      "to": "Interval",
+      "verb": "impacts",
+      "card": "N:N",
+      "join": {
+        "pit.session_key": "interval.session_key",
+        "pit.driver_number": "interval.driver_number"
+      },
+      "temporal_match": {
+        "from": "pit.date",
+        "to": "interval.date",
+        "strategy": "nearest_after"
+      },
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "RaceControl",
+      "to": "Position",
+      "verb": "impacts",
+      "card": "N:N",
+      "join": {
+        "race_control.session_key": "position.session_key",
+        "race_control.driver_number": "position.driver_number"
+      },
+      "temporal_match": {
+        "from": "race_control.date",
+        "to": "position.date",
+        "strategy": "nearest_after"
+      },
+      "match": "when_present",
+      "roles": ["fan", "journalist", "race_engineer"]
+    },
+    {
+      "from": "CarData",
+      "to": "Lap",
+      "verb": "maps_to",
+      "card": "N:1",
+      "join": {
+        "car_data.session_key": "lap.session_key",
+        "car_data.driver_number": "lap.driver_number"
+      },
+      "temporal_match": {
+        "from": "car_data.date",
+        "to": "lap.date_start",
+        "strategy": "within_lap_window"
+      },
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "Location",
+      "to": "Lap",
+      "verb": "maps_to",
+      "card": "N:1",
+      "join": {
+        "location.session_key": "lap.session_key",
+        "location.driver_number": "lap.driver_number"
+      },
+      "temporal_match": {
+        "from": "location.date",
+        "to": "lap.date_start",
+        "strategy": "within_lap_window"
+      },
+      "roles": ["technical_analyst"]
+    },
+    {
+      "from": "ApiResponse",
+      "to": "DataIngestJob",
+      "verb": "produced_by",
+      "card": "N:1",
+      "join": {
+        "api_response.params_fingerprint": "ingest_job.params_fingerprint"
+      },
+      "roles": ["data_engineer"]
+    },
+    {
+      "from": "ApiResponse",
+      "to": "Session",
+      "verb": "source_of",
+      "card": "N:N",
+      "join": {
+        "api_response.params": "session.session_key"
+      },
+      "match": "when_endpoint_is_session_scoped",
+      "roles": ["data_engineer"]
+    }
+  ],
+
+  "role_registry": [
+    {
+      "id": "fan",
+      "label": "Fan",
+      "entry_points": ["Driver", "Team", "Meeting"],
+      "core_question": "What happened to the driver or team I follow?",
+      "primary_walk": [
+        "Driver -> Team",
+        "Driver -> Session -> Meeting -> Circuit",
+        "Driver -> StartingGrid",
+        "Driver -> SessionResult",
+        "Driver -> Overtake",
+        "Driver -> RaceControl",
+        "Driver -> TeamRadio",
+        "Driver -> ChampionshipDriver",
+        "Team -> ChampionshipTeam"
+      ],
+      "stops": ["SessionResult", "ChampionshipDriver", "ChampionshipTeam"],
+      "excluded": ["Lap", "Stint", "PitStop", "CarData", "Location", "Interval", "Position"],
+      "data_priority": [
+        "openf1_drivers",
+        "openf1_session_result",
+        "openf1_starting_grid",
+        "openf1_overtakes",
+        "openf1_race_control",
+        "openf1_team_radio",
+        "openf1_championship_drivers",
+        "openf1_championship_teams"
+      ]
+    },
+    {
+      "id": "journalist",
+      "label": "Journalist",
+      "entry_points": ["Meeting", "Session", "SessionResult"],
+      "core_question": "What is the narrative of the weekend?",
+      "primary_walk": [
+        "Meeting -> Session -> Weather",
+        "Meeting -> Circuit",
+        "Session -> Driver -> Team",
+        "Session -> StartingGrid -> Driver",
+        "Session -> SessionResult -> Driver",
+        "Session -> Overtake -> Driver",
+        "Session -> RaceControl -> Driver",
+        "Session -> TeamRadio -> Driver",
+        "Session -> ChampionshipDriver -> Driver",
+        "Session -> ChampionshipTeam -> Team"
+      ],
+      "stops": ["SessionResult", "ChampionshipDriver", "ChampionshipTeam"],
+      "excluded": ["Lap", "Stint", "PitStop", "CarData", "Location"],
+      "data_priority": [
+        "openf1_meetings",
+        "openf1_sessions",
+        "openf1_weather",
+        "openf1_drivers",
+        "openf1_starting_grid",
+        "openf1_session_result",
+        "openf1_overtakes",
+        "openf1_race_control",
+        "openf1_team_radio",
+        "openf1_championship_drivers",
+        "openf1_championship_teams"
+      ]
+    },
+    {
+      "id": "race_engineer",
+      "label": "Race engineer",
+      "entry_points": ["Driver", "Team", "Session"],
+      "core_question": "How did this car execute the session?",
+      "primary_walk": [
+        "Driver -> Team -> Driver(teammate)",
+        "Driver -> Session -> Meeting",
+        "Driver -> StartingGrid",
+        "Driver -> Lap -> Stint",
+        "Driver -> Stint -> PitStop",
+        "Driver -> PitStop -> Interval",
+        "Driver -> Position",
+        "Driver -> Interval",
+        "Driver -> SessionResult",
+        "Driver -> RaceControl -> Position",
+        "Driver -> Weather -> Lap",
+        "Driver -> TeamRadio",
+        "Lap -> CarData"
+      ],
+      "stops": ["SessionResult", "PitStop", "Interval"],
+      "excluded": [],
+      "data_priority": [
+        "openf1_drivers",
+        "openf1_laps",
+        "openf1_stints",
+        "openf1_pit",
+        "openf1_position",
+        "openf1_intervals",
+        "openf1_starting_grid",
+        "openf1_session_result",
+        "openf1_race_control",
+        "openf1_weather",
+        "openf1_team_radio",
+        "openf1_car_data"
+      ]
+    },
+    {
+      "id": "technical_analyst",
+      "label": "Technical analyst",
+      "entry_points": ["Lap", "Stint", "Session"],
+      "core_question": "Where was time gained or lost, and how did the car behave?",
+      "primary_walk": [
+        "Session -> Meeting -> Circuit",
+        "Session -> Weather -> Lap",
+        "Driver -> Lap -> Stint",
+        "Lap -> CarData",
+        "Lap -> Location",
+        "Lap -> Interval",
+        "Lap -> Position",
+        "Stint -> PitStop",
+        "PitStop -> Interval",
+        "Driver -> Team -> Driver(teammate)"
+      ],
+      "stops": ["Lap", "Interval", "CarData", "Location"],
+      "excluded": [],
+      "data_priority": [
+        "openf1_laps",
+        "openf1_stints",
+        "openf1_pit",
+        "openf1_intervals",
+        "openf1_position",
+        "openf1_weather",
+        "openf1_car_data",
+        "openf1_location",
+        "openf1_drivers"
+      ]
+    },
+    {
+      "id": "data_engineer",
+      "label": "Data engineer",
+      "entry_points": ["DataIngestJob", "ApiResponse"],
+      "core_question": "Which API request produced this data, and did ingestion succeed?",
+      "primary_walk": [
+        "DataIngestJob -> ApiResponse",
+        "ApiResponse -> Session",
+        "ApiResponse -> Meeting"
+      ],
+      "stops": ["ApiResponse", "DataIngestJob"],
+      "excluded": [],
+      "data_priority": [
+        "openf1_ingest_jobs",
+        "openf1_api_responses"
+      ]
+    }
+  ],
+
+  "concept_registry": [
+    {
+      "id": "grid_to_finish",
+      "label": "Grid-to-finish movement",
+      "definition": "The difference between starting position and final classification position.",
+      "formula": "starting_grid.position - session_result.position",
+      "inputs": ["openf1_starting_grid", "openf1_session_result"],
+      "roles": ["fan", "journalist", "race_engineer"]
+    },
+    {
+      "id": "championship_delta",
+      "label": "Championship movement",
+      "definition": "Change in points or championship rank across a session.",
+      "formula": "current_value - start_value",
+      "inputs": ["openf1_championship_drivers", "openf1_championship_teams"],
+      "roles": ["fan", "journalist"]
+    },
+    {
+      "id": "stint_performance",
+      "label": "Stint performance",
+      "definition": "Lap-time behaviour within a tyre run, grouped by compound, tyre age, and stint number.",
+      "inputs": ["openf1_laps", "openf1_stints"],
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "id": "pit_loss",
+      "label": "Pit loss",
+      "definition": "The change in gap surrounding a pit stop, using interval samples immediately before and after the stop.",
+      "inputs": ["openf1_pit", "openf1_intervals"],
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "id": "weather_context",
+      "label": "Weather context",
+      "definition": "The environmental sample nearest to a lap's start time, used to interpret pace and tyre behaviour.",
+      "inputs": ["openf1_laps", "openf1_weather"],
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "id": "incident_context",
+      "label": "Incident context",
+      "definition": "Race-control messages, especially flags and safety cars, aligned with subsequent position and interval changes.",
+      "inputs": ["openf1_race_control", "openf1_position", "openf1_intervals"],
+      "roles": ["fan", "journalist", "race_engineer"]
+    }
+  ]
+}
