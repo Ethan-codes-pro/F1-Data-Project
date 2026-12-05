@@ -5,15 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" href="data:,">
   <title>F1 season</title>
+  <script>
+    (function () {
+      try {
+        document.documentElement.dataset.theme = localStorage.getItem("f1-theme") === "light" ? "light" : "dark";
+      } catch (error) {
+        document.documentElement.dataset.theme = "dark";
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="./theme.css">
   <style>
-    :root {
-      color-scheme: dark;
-      --bg: #191A1A;
-      --ink: #f4f1ea;
-      --muted: #b7b1a8;
-      --line: #3a3834;
-      --nav: 220px;
-    }
+    :root { --nav: 220px; }
     * { box-sizing: border-box; }
     html, body {
       margin: 0;
@@ -23,11 +26,13 @@
       font: 15px/1.45 "Avenir Next", "Segoe UI", sans-serif;
     }
     #nav {
+      display: flex;
+      flex-direction: column;
       position: fixed;
       inset: 0 auto 0 0;
       width: var(--nav);
       padding: 20px 14px;
-      background: #121211;
+      background: var(--raised);
       border-right: 1px solid var(--line);
       z-index: 4;
     }
@@ -38,23 +43,24 @@
       text-transform: uppercase;
       color: var(--muted);
     }
-    #nav button {
+    #nav > button {
       display: block;
       width: 100%;
       margin: 0 0 8px;
       text-align: left;
     }
-    #nav button[aria-current="page"] {
-      border-color: #f4f1ea;
-      background: #2a2926;
+    #nav > button[aria-current="page"] {
+      border-color: var(--press-ink);
+      background: var(--press);
     }
+    #nav .theme-switch { margin-top: auto; }
     .view {
       min-height: 100%;
       margin-left: var(--nav);
     }
-    #view-dashboard { padding: 28px 28px 48px; }
+    #view-dashboard, #view-news { padding: 28px 28px 48px; }
     #view-ontology { display: grid; grid-template-columns: 1fr 320px; height: 100vh; }
-    #view-ontology[hidden], #view-dashboard[hidden] { display: none; }
+    #view-ontology[hidden], #view-dashboard[hidden], #view-news[hidden] { display: none; }
     #graph { position: relative; min-width: 0; height: 100%; }
     #panel {
       position: relative;
@@ -62,7 +68,7 @@
       height: 100%;
       overflow: auto;
       padding: 14px;
-      background: rgba(25, 26, 26, 0.96);
+      background: var(--overlay);
       border-left: 1px solid var(--line);
     }
     h1 { margin: 0 0 4px; font-size: 28px; font-weight: 600; }
@@ -85,15 +91,15 @@
       cursor: pointer;
     }
     button[aria-pressed="true"] {
-      border-color: #f4f1ea;
-      background: #2a2926;
+      border-color: var(--press-ink);
+      background: var(--press);
     }
     textarea {
       width: 100%;
       resize: vertical;
       min-height: 64px;
       border: 1px solid var(--line);
-      background: #121211;
+      background: var(--raised);
       color: var(--ink);
       font: inherit;
       padding: 8px;
@@ -114,7 +120,7 @@
     .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
     .kpi, .card {
       border: 1px solid var(--line);
-      background: #141413;
+      background: var(--surface);
       padding: 14px;
     }
     .kpi strong { display: block; font-size: 28px; line-height: 1.1; }
@@ -128,7 +134,7 @@
     .timeline { list-style: none; margin: 0; padding: 0; max-height: 420px; overflow: auto; }
     .timeline li { padding: 8px 0; border-bottom: 1px solid var(--line); }
     .timeline .when { color: var(--muted); font-size: 13px; }
-    .cancelled { color: #e15b54; }
+    .cancelled { color: var(--danger); }
     .chart-frame {
       position: relative;
       width: 100%;
@@ -141,22 +147,45 @@
       width: 100% !important;
       height: 100% !important;
     }
-    #winners { list-style: none; margin: 0; padding: 0; }
-    #winners li { padding: 6px 0; border-bottom: 1px solid var(--line); }
+    #finish { list-style: none; margin: 0; padding: 0; max-height: 420px; overflow: auto; }
+    #finish li { padding: 6px 0; border-bottom: 1px solid var(--line); }
+    #circuit-map { position: relative; height: 280px; }
+    #circuit-map svg, #circuit-map img { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .sector-card {
+      position: absolute;
+      z-index: 2;
+      max-width: 240px;
+      margin: 0;
+      padding: 8px 10px;
+      background: var(--raised);
+      border: 1px solid var(--chip);
+      color: var(--ink);
+      font-size: 13px;
+      line-height: 1.35;
+      white-space: pre-wrap;
+      pointer-events: none;
+    }
+    .sector-card[hidden] { display: none; }
     #tip {
       position: fixed;
       z-index: 5;
       max-width: 320px;
       padding: 10px 12px;
-      background: #121211;
-      border: 1px solid #5c574f;
+      background: var(--raised);
+      border: 1px solid var(--chip);
       color: var(--ink);
       pointer-events: none;
     }
     #tip p { margin: 0 0 6px; }
     #tip p:last-child { margin-bottom: 0; }
     #tip .meta { color: var(--muted); font-size: 13px; }
-    #dash-status { color: #e15b54; }
+    #dash-status, #news-status.error { color: var(--danger); }
+    .news-list { display: flex; flex-direction: column; gap: 12px; margin-top: 16px; max-width: 720px; }
+    .news-list h2 { font-size: 18px; }
+    .news-meta { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
+    .news-list a { color: var(--ink); }
+    #news-credit { margin-top: 18px; }
+    #news-credit a { color: var(--ink); }
     @media (max-width: 980px) {
       .kpis, .board { grid-template-columns: 1fr; }
     }
@@ -167,6 +196,8 @@
     <p>F1 data</p>
     <button type="button" data-view="dashboard" aria-current="page">Dashboard</button>
     <button type="button" data-view="ontology">Ontology</button>
+    <button type="button" data-view="news">News</button>
+    <div id="theme-switch"></div>
   </nav>
 
   <section id="view-dashboard" class="view">
@@ -197,14 +228,15 @@
       <div class="kpi"><strong id="count-results">—</strong><span>Classified results</span></div>
     </div>
     <div class="board">
-      <article class="card">
-        <h2>Meetings</h2>
-        <ul class="timeline" id="timeline"></ul>
+      <article class="card" id="circuit-card">
+        <h2>Circuit</h2>
+        <div id="circuit-map"></div>
+        <p class="note" id="circuit-note"></p>
       </article>
       <article class="card">
-        <h2>Points this round</h2>
-        <p class="note" id="places-note"></p>
-        <div class="chart-frame tall"><canvas id="places-chart"></canvas></div>
+        <h2>Finishing order</h2>
+        <p class="note" id="finish-note"></p>
+        <ol id="finish"></ol>
       </article>
       <article class="card">
         <h2>Championship points</h2>
@@ -212,9 +244,8 @@
         <div class="chart-frame"><canvas id="standings-chart"></canvas></div>
       </article>
       <article class="card">
-        <h2>Race winners</h2>
-        <p class="note" id="winners-note"></p>
-        <ul id="winners"></ul>
+        <h2>Meetings</h2>
+        <ul class="timeline" id="timeline"></ul>
       </article>
     </div>
   </section>
@@ -237,6 +268,14 @@
       <p id="answer"></p>
       <ol id="traversal"></ol>
     </aside>
+  </section>
+
+  <section id="view-news" class="view" hidden>
+    <h1>News</h1>
+    <button type="button" id="news-refresh">Refresh</button>
+    <p class="note" id="news-status"></p>
+    <div id="news-list" class="news-list"></div>
+    <p class="note" id="news-credit">Stories from <a href="https://grandprixpicks.com">Grand Prix Picks</a>.</p>
   </section>
   <div id="tip" hidden></div>
   <script type="module" src="./shell.js"></script>

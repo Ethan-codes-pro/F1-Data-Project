@@ -48,8 +48,10 @@ _roles: dict[str, dict[str, Any]] = {}
 _meetings_cache: tuple[float, list[dict[str, Any]]] | None = None
 _MEETING_COLUMNS = (
     "meeting_key,year,meeting_name,meeting_official_name,country_name,"
-    "location,circuit_short_name,date_start,date_end,is_cancelled"
+    "location,circuit_short_name,circuit_image,circuit_info_url,date_start,date_end,is_cancelled"
 )
+_circuit_cache: dict[str, dict[str, Any]] = {}
+_race_focus_cache: dict[int, tuple[float, dict[str, Any]]] = {}
 
 
 def load_ontology() -> None:
@@ -158,7 +160,11 @@ def _chunks(values: list[int], size: int) -> list[list[int]]:
     return [values[index : index + size] for index in range(0, len(values), size)]
 
 
-def overview(year: int | None, meeting_key: int | None, session_type: str | None) -> dict[str, Any]:
+def overview(
+    year: int | None,
+    meeting_key: int | None,
+    session_type: str | None,
+) -> dict[str, Any]:
     meetings = stored_meetings()
     years = sorted({int(row["year"]) for row in meetings if row.get("year") is not None})
     if year is None and years:
@@ -209,58 +215,30 @@ def overview(year: int | None, meeting_key: int | None, session_type: str | None
     by_session = {int(row["session_key"]): row for row in sessions if row.get("session_key") is not None}
     by_meeting = {row.get("meeting_key"): row for row in chosen}
     winners = []
+    seen_races: set[int] = set()
     for row in results:
         if row.get("position") != 1 or row.get("session_key") is None:
             continue
-        session = by_session.get(int(row["session_key"]))
-        if session is None or session.get("session_type") != "Race":
+        session_key = int(row["session_key"])
+        session = by_session.get(session_key)
+        # Sprint is also stored as session_type Race. The winners list is the Grand Prix only.
+        if session is None or session.get("session_name") != "Race":
             continue
+        if session_key in seen_races:
+            continue
+        seen_races.add(session_key)
         meeting = by_meeting.get(session.get("meeting_key")) or {}
         winners.append(
             {
                 "meeting_name": meeting.get("meeting_name") or session.get("session_name"),
-                "driver_name": names.get((int(row["session_key"]), int(row["driver_number"])), "")
+                "driver_name": names.get((session_key, int(row["driver_number"])), "")
+                or _lookup_name(int(row["driver_number"]))
                 or f"#{row['driver_number']}",
                 "date_start": session.get("date_start"),
             }
         )
 
-    standings: list[dict[str, Any]] = []
-    standings_meeting = ""
-    races = [row for row in sessions if row.get("session_type") == "Race"]
-    races.sort(key=lambda row: row.get("date_start") or "", reverse=True)
-    for race in races[:8]:
-        rows = _rest(
-            "openf1_championship_drivers",
-            {
-                "select": "driver_number,position_current,points_start,points_current",
-                "session_key": f"eq.{int(race['session_key'])}",
-                "order": "points_current.desc",
-                "limit": "12",
-            },
-        )
-        if not rows:
-            continue
-        for item in rows:
-            number = item.get("driver_number")
-            item["full_name"] = names.get((int(race["session_key"]), int(number))) if number is not None else ""
-            if not item["full_name"] and number is not None:
-                item["full_name"] = f"#{number}"
-        standings = rows
-        standings_meeting = (by_meeting.get(race.get("meeting_key")) or {}).get("meeting_name") or ""
-        break
-
-    scored = [
-        {
-            "driver_number": item.get("driver_number"),
-            "full_name": item.get("full_name"),
-            "points": (item.get("points_current") or 0) - (item.get("points_start") or 0),
-        }
-        for item in standings
-    ]
-    scored.sort(key=lambda item: item["points"], reverse=True)
-
-    return {
+    payload = {
         "years": years,
         "year": year,
         "season_meetings": [
@@ -275,19 +253,416 @@ def overview(year: int | None, meeting_key: int | None, session_type: str | None
             "drivers": len(drivers),
             "results": len(results),
         },
-        "round_points": scored,
-        "standings": standings,
+        "round_points": [],
         "winners": winners,
         "notes": {
-            "round_points": (
-                f"Points added at {standings_meeting}."
-                if scored and standings_meeting
-                else ("" if scored else "No championship rows for this filter.")
-            ),
-            "standings": "" if standings else "No championship rows for this filter.",
+            "round_points": "",
+            "standings": "No championship rows for this race.",
             "winners": "" if winners else "No race results for this filter.",
         },
     }
+    _bind_race(payload, year, meeting_key)
+    race = payload.get("race") or {}
+    payload["standings"] = race.get("standings") or []
+    payload["notes"]["standings"] = race.get("standings_note") or "No championship rows for this race."
+    return payload
+
+
+def _empty_race(note: str) -> dict[str, Any]:
+    return {
+        "meeting_key": None,
+        "meeting_name": None,
+        "circuit_short_name": None,
+        "image": None,
+        "points": [],
+        "rotation": None,
+        "sectors": [],
+        "standings": [],
+        "standings_note": note,
+        "finish": [],
+        "finish_note": note,
+    }
+
+
+def season_races(year: int | None) -> list[dict[str, Any]]:
+    params = {
+        "select": "meeting_key,date_start",
+        "session_name": "eq.Race",
+        "order": "date_start.asc",
+    }
+    if year is not None:
+        params["year"] = f"eq.{year}"
+    sessions = _rest("openf1_sessions", params)
+    by_meeting = {row.get("meeting_key"): row for row in stored_meetings()}
+    races = []
+    for session in sessions:
+        meeting = by_meeting.get(session.get("meeting_key"))
+        if meeting is None:
+            continue
+        races.append(
+            {
+                "meeting_key": meeting.get("meeting_key"),
+                "meeting_name": meeting.get("meeting_name"),
+                "date_start": session.get("date_start"),
+            }
+        )
+    return races
+
+
+def _circuit_geometry(url: str | None) -> dict[str, Any]:
+    empty = {"points": [], "times": [], "rotation": None}
+    if not url or not str(url).startswith("https://api.multiviewer.app/"):
+        return empty
+    cached = _circuit_cache.get(url)
+    if cached is not None:
+        return cached
+    try:
+        response = httpx.get(url, timeout=20, trust_env=False)
+    except httpx.HTTPError:
+        return empty
+    if response.status_code != 200:
+        return empty
+    data = response.json()
+    if not isinstance(data, dict):
+        return empty
+    xs = data.get("x")
+    ys = data.get("y")
+    raw_times = data.get("trackPositionTime")
+    points: list[list[float]] = []
+    times: list[float] = []
+    timed = (
+        isinstance(xs, list)
+        and isinstance(ys, list)
+        and isinstance(raw_times, list)
+        and len(raw_times) == len(xs)
+    )
+    if isinstance(xs, list) and isinstance(ys, list):
+        for index, (x_value, y_value) in enumerate(zip(xs, ys)):
+            if not isinstance(x_value, (int, float)) or not isinstance(y_value, (int, float)):
+                timed = False
+                continue
+            points.append([float(x_value), float(y_value)])
+            if timed and isinstance(raw_times[index], (int, float)):
+                times.append(float(raw_times[index]))
+            else:
+                timed = False
+    if not timed or len(times) != len(points):
+        times = []
+    elif len(times) < 2 or times[-1] <= times[0] or any(times[index] > times[index + 1] for index in range(len(times) - 1)):
+        times = []
+    payload = {"points": points, "times": times, "rotation": data.get("rotation")}
+    if points:
+        _circuit_cache[url] = payload
+    return payload
+
+
+def _positive(value: Any) -> float | None:
+    if isinstance(value, (int, float)) and value > 0:
+        return float(value)
+    return None
+
+
+def _flying_laps(laps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Laps that are not out-laps or in-laps, with all three sector times."""
+    grouped: dict[int, list[dict[str, Any]]] = {}
+    for lap in laps:
+        number = lap.get("driver_number")
+        if number is None:
+            continue
+        grouped.setdefault(int(number), []).append(lap)
+    flying: list[dict[str, Any]] = []
+    for number, rows in grouped.items():
+        rows.sort(key=lambda row: row.get("lap_number") or 0)
+        complete: list[tuple[int, dict[str, Any], list[float]]] = []
+        for index, lap in enumerate(rows):
+            if lap.get("is_pit_out_lap"):
+                continue
+            sectors = [
+                _positive(lap.get("duration_sector_1")),
+                _positive(lap.get("duration_sector_2")),
+                _positive(lap.get("duration_sector_3")),
+            ]
+            if any(sector is None for sector in sectors):
+                continue
+            nxt = rows[index + 1] if index + 1 < len(rows) else None
+            if nxt is not None and nxt.get("is_pit_out_lap"):
+                continue
+            complete.append((index, lap, [float(sector) for sector in sectors if sector is not None]))
+        if not complete:
+            continue
+        last_index, last_lap, _sectors = complete[-1]
+        if last_index == len(rows) - 1 and len(complete) > 1:
+            others = [
+                item[1].get("lap_duration")
+                for item in complete[:-1]
+                if isinstance(item[1].get("lap_duration"), (int, float))
+            ]
+            last_duration = last_lap.get("lap_duration")
+            if others and isinstance(last_duration, (int, float)) and last_duration > min(others) * 1.07:
+                complete = complete[:-1]
+        for _index, lap, sectors in complete:
+            duration = lap.get("lap_duration")
+            flying.append(
+                {
+                    "driver_number": number,
+                    "sectors": sectors,
+                    "lap_duration": float(duration) if isinstance(duration, (int, float)) and duration > 0 else sum(sectors),
+                }
+            )
+    return flying
+
+
+def _fastest_sector_times(flying: list[dict[str, Any]]) -> list[float] | None:
+    if not flying:
+        return None
+
+    def duration(lap: dict[str, Any]) -> float:
+        value = lap.get("lap_duration")
+        if isinstance(value, (int, float)) and value > 0:
+            return float(value)
+        return sum(lap["sectors"])
+
+    return min(flying, key=duration)["sectors"]
+
+
+def _sector_fractions(reference: list[float] | None) -> list[float]:
+    if not reference or len(reference) != 3 or sum(reference) <= 0:
+        return [1 / 3, 2 / 3]
+    total = sum(reference)
+    first = reference[0] / total
+    second = (reference[0] + reference[1]) / total
+    if not 0 < first < second < 1:
+        return [1 / 3, 2 / 3]
+    return [first, second]
+
+
+def _outline_parameter(points: list[list[float]], times: list[float] | None) -> list[float] | None:
+    """Distance along the lap. Uses the reference lap's clock when the outline has one."""
+    if times and len(times) == len(points) and len(points) >= 2 and times[-1] > times[0]:
+        return times
+    if len(points) < 2:
+        return None
+    length = 0.0
+    arc = [0.0]
+    for index in range(len(points) - 1):
+        dx = points[index + 1][0] - points[index][0]
+        dy = points[index + 1][1] - points[index][1]
+        length += (dx * dx + dy * dy) ** 0.5
+        arc.append(length)
+    if length <= 0:
+        return None
+    return arc
+
+
+def _split_outline(
+    points: list[list[float]],
+    parameter: list[float],
+    fractions: list[float],
+) -> list[list[list[float]]]:
+    """Three polylines. The point on each cut is shared so the colours meet."""
+    start = parameter[0]
+    span = parameter[-1] - start
+    cuts = [start + span * fraction for fraction in fractions]
+    segments: list[list[list[float]]] = [[points[0]], [], []]
+    sector = 0
+    for index in range(1, len(points)):
+        previous = parameter[index - 1]
+        current = parameter[index]
+        while sector < 2 and previous < cuts[sector] <= current:
+            gap = current - previous
+            ratio = 0.0 if gap == 0 else (cuts[sector] - previous) / gap
+            cut = [
+                points[index - 1][0] + (points[index][0] - points[index - 1][0]) * ratio,
+                points[index - 1][1] + (points[index][1] - points[index - 1][1]) * ratio,
+            ]
+            segments[sector].append(cut)
+            sector += 1
+            segments[sector].append(cut)
+        segments[sector].append(points[index])
+    return segments
+
+
+_LAP_COLUMNS = (
+    "driver_number,lap_number,lap_duration,duration_sector_1,"
+    "duration_sector_2,duration_sector_3,is_pit_out_lap"
+)
+
+
+def _session_laps(session_key: int) -> list[dict[str, Any]]:
+    return _rest(
+        "openf1_laps",
+        {
+            "select": _LAP_COLUMNS,
+            "session_key": f"eq.{session_key}",
+            "order": "lap_number.asc",
+        },
+    )
+
+
+def _named_flying(session_key: int) -> tuple[list[dict[str, Any]], dict[int, str]]:
+    flying = _flying_laps(_session_laps(session_key))
+    if not flying:
+        return [], {}
+    numbers = {int(lap["driver_number"]) for lap in flying}
+    names = _with_known_names(_names(_session_drivers(session_key)), numbers)
+    return flying, names
+
+
+def _sector_cards(
+    pieces: list[list[list[float]]],
+    race_stats: dict[str, list[dict[str, Any]]],
+    quali_stats: dict[str, list[dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    cards = []
+    for index in range(3):
+        race_row = race_stats["average"][index]
+        quali_row = quali_stats["best"][index]
+        cards.append(
+            {
+                "sector": index + 1,
+                "points": pieces[index] if index < len(pieces) else [],
+                "race_average": race_row["time"],
+                "race_laps": race_row["laps"],
+                "quali_best": quali_row["time"],
+                "quali_drivers": quali_row["drivers"],
+            }
+        )
+    return cards
+
+
+def _sector_stats(flying: list[dict[str, Any]], names: dict[int, str]) -> dict[str, list[dict[str, Any]]]:
+    best: list[dict[str, Any]] = []
+    average: list[dict[str, Any]] = []
+    for index in range(3):
+        samples = [(lap["sectors"][index], lap["driver_number"]) for lap in flying]
+        if not samples:
+            best.append({"sector": index + 1, "time": None, "drivers": []})
+            average.append({"sector": index + 1, "time": None, "laps": 0})
+            continue
+        fastest = round(min(time for time, _number in samples), 3)
+        drivers: list[str] = []
+        seen: set[str] = set()
+        for time, number in samples:
+            if round(time, 3) != fastest:
+                continue
+            name = names.get(number) or _lookup_name(number) or f"#{number}"
+            if name not in seen:
+                seen.add(name)
+                drivers.append(name)
+        best.append({"sector": index + 1, "time": fastest, "drivers": drivers})
+        average.append(
+            {
+                "sector": index + 1,
+                "time": round(sum(time for time, _number in samples) / len(samples), 3),
+                "laps": len(samples),
+            }
+        )
+    return {"best": best, "average": average}
+
+
+def _finish_order(session_key: int) -> list[dict[str, Any]]:
+    drivers = _session_drivers(session_key)
+    results = _result_rows(session_key)
+    numbers = {int(row["driver_number"]) for row in results if row.get("driver_number") is not None}
+    names = _with_known_names(_names(drivers), numbers)
+    rows = []
+    for result in results:
+        number = result.get("driver_number")
+        if number is None:
+            continue
+        number = int(number)
+        rows.append(
+            {
+                "position": result.get("position"),
+                "driver_number": number,
+                "full_name": names.get(number) or f"#{number}",
+                "status": _result_status(result),
+            }
+        )
+    rows.sort(
+        key=lambda row: (
+            row["status"] is not None or not isinstance(row["position"], int),
+            row["position"] if isinstance(row["position"], int) else 999,
+            row["full_name"],
+        )
+    )
+    return rows
+
+
+def race_focus(meeting_key: int) -> dict[str, Any]:
+    cached = _race_focus_cache.get(meeting_key)
+    now = time.time()
+    if cached is not None and now - cached[0] < 120:
+        return cached[1]
+    meeting = next((row for row in stored_meetings() if row.get("meeting_key") == meeting_key), None)
+    if meeting is None:
+        raise ValueError(f"No meeting {meeting_key}")
+    sessions = _rest(
+        "openf1_sessions",
+        {
+            "select": "session_key,session_name,date_start",
+            "meeting_key": f"eq.{meeting_key}",
+            "order": "date_start.asc",
+        },
+    )
+    race = next((row for row in sessions if row.get("session_name") == "Race"), None)
+    qualifying = next((row for row in sessions if row.get("session_name") == "Qualifying"), None)
+    geometry = _circuit_geometry(meeting.get("circuit_info_url"))
+    finish: list[dict[str, Any]] = []
+    finish_note = "No race result for this meeting."
+    race_flying: list[dict[str, Any]] = []
+    race_names: dict[int, str] = {}
+    if race is not None and race.get("session_key") is not None:
+        race_key = int(race["session_key"])
+        finish = _finish_order(race_key)
+        finish_note = "" if finish else "No classified results for this race."
+        race_flying, race_names = _named_flying(race_key)
+    quali_flying: list[dict[str, Any]] = []
+    quali_names: dict[int, str] = {}
+    if qualifying is not None and qualifying.get("session_key") is not None:
+        quali_flying, quali_names = _named_flying(int(qualifying["session_key"]))
+    race_stats = _sector_stats(race_flying, race_names)
+    quali_stats = _sector_stats(quali_flying, quali_names)
+    points = geometry["points"]
+    parameter = _outline_parameter(points, geometry.get("times"))
+    reference = _fastest_sector_times(quali_flying) or _fastest_sector_times(race_flying)
+    pieces = _split_outline(points, parameter, _sector_fractions(reference)) if parameter else [[], [], []]
+    standings: list[dict[str, Any]] = []
+    standings_note = "No championship rows for this race."
+    if race is not None and race.get("session_key") is not None:
+        standings = _standings_for(int(race["session_key"]), race_names)
+        standings.sort(key=lambda row: (-float(row.get("points_current") or 0), row.get("full_name") or ""))
+        if standings:
+            standings_note = f"After {meeting.get('meeting_name') or 'this race'}."
+    payload = {
+        "meeting_key": meeting_key,
+        "meeting_name": meeting.get("meeting_name"),
+        "circuit_short_name": meeting.get("circuit_short_name"),
+        "image": meeting.get("circuit_image"),
+        "points": points,
+        "rotation": geometry["rotation"],
+        "sectors": _sector_cards(pieces, race_stats, quali_stats),
+        "standings": standings,
+        "standings_note": standings_note,
+        "finish": finish,
+        "finish_note": finish_note,
+    }
+    _race_focus_cache[meeting_key] = (now, payload)
+    return payload
+
+
+def _bind_race(
+    payload: dict[str, Any],
+    year: int | None,
+    meeting_key: int | None,
+) -> dict[str, Any]:
+    races = season_races(year)
+    chosen = meeting_key
+    if chosen is None and races:
+        chosen = races[-1]["meeting_key"]
+    payload["races"] = races
+    payload["race"] = race_focus(int(chosen)) if chosen is not None else _empty_race("No race in this season.")
+    return payload
 
 
 def _page(table: str, params: dict[str, str], limit: int) -> list[dict[str, Any]]:
@@ -347,14 +722,68 @@ def _query_int(params: dict[str, list[str]], name: str) -> int | None:
     return int(raw)
 
 
+_name_cache: dict[int, str] = {}
+
+
+def _display_name(row: dict[str, Any]) -> str:
+    full = str(row.get("full_name") or "").strip()
+    if full:
+        return full
+    combined = f"{str(row.get('first_name') or '').strip()} {str(row.get('last_name') or '').strip()}".strip()
+    if combined:
+        return combined
+    broadcast = str(row.get("broadcast_name") or "").strip()
+    if broadcast:
+        return broadcast
+    acronym = str(row.get("name_acronym") or "").strip()
+    if acronym:
+        return acronym
+    number = row.get("driver_number")
+    return f"#{number}" if number is not None else ""
+
+
 def _names(drivers: list[dict[str, Any]]) -> dict[int, str]:
     named: dict[int, str] = {}
     for row in drivers:
         number = row.get("driver_number")
         if number is None:
             continue
-        named[int(number)] = row.get("full_name") or row.get("name_acronym") or f"#{number}"
+        named[int(number)] = _display_name(row)
     return named
+
+
+def _lookup_name(number: int) -> str | None:
+    if number in _name_cache:
+        return _name_cache[number]
+    rows = _page(
+        "openf1_drivers",
+        {
+            "select": "driver_number,full_name,first_name,last_name,name_acronym,broadcast_name",
+            "driver_number": f"eq.{number}",
+            "full_name": "not.is.null",
+        },
+        1,
+    )
+    if not rows:
+        return None
+    name = _display_name(rows[0])
+    if name.startswith("#"):
+        return None
+    _name_cache[number] = name
+    return name
+
+
+def _with_known_names(names: dict[int, str], numbers: set[int]) -> dict[int, str]:
+    """Fill numbers that are not in this session from any stored driver row."""
+    merged = dict(names)
+    for number in numbers:
+        current = merged.get(number) or ""
+        if current and not current.startswith("#"):
+            continue
+        found = _lookup_name(number)
+        if found:
+            merged[number] = found
+    return merged
 
 
 def _label(rows: list[dict[str, Any]], names: dict[int, str], only: set[int] | None = None) -> list[dict[str, Any]]:
@@ -521,7 +950,7 @@ def _session_drivers(session_key: int) -> list[dict[str, Any]]:
     return _rest(
         "openf1_drivers",
         {
-            "select": "driver_number,full_name,name_acronym,team_name,team_colour",
+            "select": "driver_number,full_name,first_name,last_name,name_acronym,broadcast_name,team_name,team_colour",
             "session_key": f"eq.{session_key}",
             "order": "driver_number.asc",
         },
@@ -1023,18 +1452,69 @@ def _frame(ctx: dict[str, Any], role: str, drivers: list[dict[str, Any]]) -> dic
     }
 
 
-def board(role: str, year: int | None, meeting_key: int | None, driver_number: int | None) -> dict[str, Any]:
+def _season_timeline(year: int | None) -> list[dict[str, Any]]:
+    return [
+        {
+            "meeting_key": row.get("meeting_key"),
+            "meeting_name": row.get("meeting_name"),
+            "date_start": row.get("date_start"),
+            "date_end": row.get("date_end"),
+            "circuit_short_name": row.get("circuit_short_name"),
+            "location": row.get("location"),
+            "country_name": row.get("country_name"),
+            "is_cancelled": row.get("is_cancelled"),
+        }
+        for row in stored_meetings()
+        if year is None or row.get("year") == year
+    ]
+
+
+def _standings_for(session_key: int, names: dict[int, str]) -> list[dict[str, Any]]:
+    rows = []
+    for item in _championship_rows(session_key):
+        number = item.get("driver_number")
+        if number is None:
+            continue
+        number = int(number)
+        rows.append(
+            {
+                "driver_number": number,
+                "full_name": names.get(number) or _lookup_name(number) or f"#{number}",
+                "points_current": item.get("points_current") or 0,
+            }
+        )
+    return rows
+
+
+def board(
+    role: str,
+    year: int | None,
+    meeting_key: int | None,
+    driver_number: int | None,
+) -> dict[str, Any]:
     if role not in PUBLIC_ROLES:
         raise ValueError(f"Unknown view: {role}")
     ctx = _resolve_weekend(year, meeting_key)
     session = ctx["session"]
     drivers = _session_drivers(int(session["session_key"])) if session and session.get("session_key") is not None else []
     payload = _frame(ctx, role, drivers)
+    payload["meetings"] = _season_timeline(ctx["year"])
+    page_meeting = (ctx["meeting"] or {}).get("meeting_key")
+    _bind_race(payload, ctx["year"], int(page_meeting) if page_meeting is not None else None)
+    race = payload.get("race") or {}
+    payload["championship"] = race.get("standings") or []
+    payload["standings_note"] = race.get("standings_note") or "No championship rows for this race."
     if session is None or session.get("session_key") is None:
         payload["note"] = ctx["session_note"]
         return payload
     session_key = int(session["session_key"])
     names = _names(drivers)
+    champ_numbers = {
+        int(row["driver_number"])
+        for row in _championship_rows(session_key)
+        if row.get("driver_number") is not None
+    }
+    names = _with_known_names(names, champ_numbers)
     if role == "fan":
         payload.update(_fan_view(session_key, drivers, names, ctx["sessions"], session.get("session_type")))
     elif role == "journalist":
@@ -1075,6 +1555,12 @@ def role_facts(role: str, meeting_key: int, driver_number: int | None) -> dict[s
     session_key = int(ctx["session"]["session_key"])
     drivers = _session_drivers(session_key)
     names = _names(drivers)
+    champ_numbers = {
+        int(row["driver_number"])
+        for row in _championship_rows(session_key)
+        if row.get("driver_number") is not None
+    }
+    names = _with_known_names(names, champ_numbers)
     pack["drivers"] = _driver_rows(drivers)
     if role == "fan":
         pack["focus"] = "the field"
@@ -1411,13 +1897,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
-        if parsed.path not in ("/overview", "/board"):
+        if parsed.path not in ("/overview", "/board", "/race", "/news"):
             self._send(404, b"Not found", "text/plain; charset=utf-8")
             return
         params = parse_qs(parsed.query)
         try:
+            if parsed.path == "/news":
+                self._json(200, news_feed(_news_limit((params.get("limit") or [""])[0].strip() or None)))
+                return
             year = _query_int(params, "year")
             meeting = _query_int(params, "meeting_key")
+            if parsed.path == "/race":
+                if meeting is None:
+                    raise ValueError("meeting_key is required")
+                self._json(200, race_focus(meeting))
+                return
             if parsed.path == "/overview":
                 session_type = (params.get("session_type") or [""])[0].strip() or None
                 self._json(200, overview(year, meeting, session_type))
@@ -1456,6 +1950,69 @@ class Handler(BaseHTTPRequestHandler):
             self._json(500, {"error": str(exc)})
             return
         self._json(200, result)
+
+
+_NEWS_URL = "https://grandprixpicks.com/api/v1/news"
+
+
+def _news_limit(raw: str | None) -> int:
+    if not raw:
+        return 5
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError("limit must be a number") from exc
+    return min(max(value, 1), 20)
+
+
+def _story_card(item: dict[str, Any]) -> dict[str, Any] | None:
+    status = str(item.get("status") or "published")
+    if status.lower() == "retracted":
+        return None
+    source = item.get("source") if isinstance(item.get("source"), dict) else {}
+    race = item.get("race") if isinstance(item.get("race"), dict) else {}
+    drivers = [
+        str(driver["code"])
+        for driver in item.get("drivers") or []
+        if isinstance(driver, dict) and driver.get("code")
+    ]
+    return {
+        "id": item.get("id"),
+        "headline": item.get("headline") or "",
+        "body": item.get("body") or "",
+        "status": status,
+        "topic": item.get("topic") or "",
+        "published_at": item.get("publishedAt") or source.get("publishedAt"),
+        "race": race.get("name") or "",
+        "drivers": drivers,
+        "team": item.get("team") or "",
+        "source_name": source.get("name") or "",
+        "source_url": source.get("url") or item.get("url") or "",
+    }
+
+
+def news_feed(limit: int) -> dict[str, Any]:
+    key = os.environ.get("NEWS_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError("Set NEWS_API_KEY in .env")
+    response = httpx.get(
+        _NEWS_URL,
+        params={"limit": str(limit)},
+        headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
+        timeout=30,
+        trust_env=False,
+    )
+    if response.status_code in (401, 403):
+        raise RuntimeError("News key was rejected")
+    if response.status_code != 200:
+        raise RuntimeError(f"News feed failed ({response.status_code})")
+    payload = response.json()
+    raw = payload.get("data") if isinstance(payload, dict) else payload
+    if isinstance(raw, dict):
+        raw = raw.get("stories") or raw.get("items") or raw.get("news") or []
+    if not isinstance(raw, list):
+        raise RuntimeError("News feed did not return a story list")
+    return {"stories": [card for item in raw if isinstance(item, dict) and (card := _story_card(item))]}
 
 
 def main() -> None:

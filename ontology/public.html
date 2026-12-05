@@ -5,15 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" href="data:,">
   <title>F1</title>
+  <script>
+    (function () {
+      try {
+        document.documentElement.dataset.theme = localStorage.getItem("f1-theme") === "light" ? "light" : "dark";
+      } catch (error) {
+        document.documentElement.dataset.theme = "dark";
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="./theme.css">
   <style>
-    :root {
-      color-scheme: dark;
-      --bg: #191A1A;
-      --ink: #f4f1ea;
-      --muted: #b7b1a8;
-      --line: #3a3834;
-      --side: 320px;
-    }
+    :root { --side: 320px; }
     * { box-sizing: border-box; }
     html, body {
       margin: 0;
@@ -34,7 +37,7 @@
       height: 100vh;
       overflow: auto;
       padding: 14px;
-      background: rgba(25, 26, 26, 0.96);
+      background: var(--overlay);
       border-left: 1px solid var(--line);
     }
     h1 { margin: 0 0 4px; font-size: 28px; font-weight: 600; }
@@ -59,15 +62,15 @@
     }
     #pills button { border-radius: 999px; padding: 6px 14px; }
     button[aria-pressed="true"] {
-      border-color: #f4f1ea;
-      background: #2a2926;
+      border-color: var(--press-ink);
+      background: var(--press);
     }
     textarea {
       width: 100%;
       resize: vertical;
       min-height: 88px;
       border: 1px solid var(--line);
-      background: #121211;
+      background: var(--raised);
       color: var(--ink);
       font: inherit;
       padding: 8px;
@@ -80,7 +83,7 @@
       white-space: pre-wrap;
     }
     #status:empty, #session-note:empty, #answer:empty, #ask-status:empty, #ask-role:empty { display: none; }
-    .error { color: #e15b54; }
+    .error { color: var(--danger); }
     .board {
       display: grid;
       grid-template-columns: 1.1fr 0.9fr;
@@ -89,7 +92,7 @@
     .wide { grid-column: 1 / -1; }
     .card {
       border: 1px solid var(--line);
-      background: #141413;
+      background: var(--surface);
       padding: 14px;
       min-width: 0;
     }
@@ -102,6 +105,26 @@
     }
     .timeline { list-style: none; margin: 0; padding: 0; max-height: 420px; overflow: auto; }
     .timeline li { padding: 8px 0; border-bottom: 1px solid var(--line); }
+    #finish { list-style: none; margin: 0; padding: 0; max-height: 420px; overflow: auto; }
+    #finish li { padding: 6px 0; border-bottom: 1px solid var(--line); }
+    #circuit-map { position: relative; height: 280px; }
+    #circuit-map svg, #circuit-map img { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .sector-card {
+      position: absolute;
+      z-index: 2;
+      max-width: 240px;
+      margin: 0;
+      padding: 8px 10px;
+      background: var(--raised);
+      border: 1px solid var(--chip);
+      color: var(--ink);
+      font-size: 13px;
+      line-height: 1.35;
+      white-space: pre-wrap;
+      pointer-events: none;
+    }
+    .sector-card[hidden] { display: none; }
+    #race-board { margin-bottom: 12px; }
     .chart-frame { position: relative; width: 100%; height: 280px; }
     .chart-frame.tall { height: 420px; }
     .chart-frame canvas {
@@ -126,7 +149,10 @@
 <body>
   <div id="app">
     <main>
-      <h1 id="title">Season</h1>
+      <div class="page-head">
+        <h1 id="title">Season</h1>
+        <div id="theme-switch"></div>
+      </div>
       <p class="note" id="session-note"></p>
       <p class="note" id="status"></p>
       <form id="filters">
@@ -140,6 +166,27 @@
         </div>
       </form>
       <div id="pills" role="group" aria-label="Views"></div>
+      <div class="board" id="race-board">
+        <article class="card" id="circuit-card">
+          <h2>Circuit</h2>
+          <div id="circuit-map"></div>
+          <p class="note" id="circuit-note"></p>
+        </article>
+        <article class="card">
+          <h2>Finishing order</h2>
+          <p class="note" id="finish-note"></p>
+          <ol id="finish"></ol>
+        </article>
+        <article class="card">
+          <h2>Championship points</h2>
+          <p class="note" id="standings-note"></p>
+          <div class="chart-frame"><canvas id="standings-chart"></canvas></div>
+        </article>
+        <article class="card">
+          <h2>Meetings</h2>
+          <ul class="timeline" id="timeline"></ul>
+        </article>
+      </div>
       <div id="view"></div>
     </main>
     <aside>

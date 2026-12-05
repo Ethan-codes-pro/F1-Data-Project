@@ -5,6 +5,7 @@ import * as THREE from "three";
 import { Timer } from "three";
 
 import ontology from "../ontology_f1.json";
+import { onThemeChange, themeColor } from "./theme.js";
 
 if (typeof Timer !== "function") {
   throw new Error("three must be 0.181.0 so Timer is exported");
@@ -205,7 +206,7 @@ function makeCard(layout, color, lit) {
   ctx.clearRect(0, 0, pixelW, pixelH);
   ctx.globalAlpha = lit ? 1 : 0.22;
   roundRect(ctx, 2, 2, pixelW - 4, pixelH - 4, 8);
-  ctx.fillStyle = "rgba(18, 18, 17, 0.92)";
+  ctx.fillStyle = themeColor("--card-fill");
   ctx.fill();
   ctx.lineWidth = 2;
   ctx.strokeStyle = empty ? mix(color, "#9a948c", 0.45) : color;
@@ -213,7 +214,7 @@ function makeCard(layout, color, lit) {
   ctx.stroke();
   ctx.setLineDash([]);
   ctx.font = "600 22px Avenir Next, Segoe UI, sans-serif";
-  ctx.fillStyle = empty ? "#c8c2b8" : "#f4f1ea";
+  ctx.fillStyle = empty ? themeColor("--card-muted") : themeColor("--card-ink");
   ctx.fillText(entity.id, 12, 28);
   const badge = badgeText(entity);
   ctx.font = "14px Avenir Next, Segoe UI, sans-serif";
@@ -226,7 +227,7 @@ function makeCard(layout, color, lit) {
   ctx.fillStyle = "#191A1A";
   ctx.fillText(badge, 18, 49);
   if (empty) {
-    ctx.fillStyle = "#c8c2b8";
+    ctx.fillStyle = themeColor("--card-muted");
     ctx.fillText("Table exists, no rows.", 12, 74);
   }
   const texture = new THREE.CanvasTexture(canvas);
@@ -262,7 +263,7 @@ function makeSlab(color, lit) {
 
 function makeLayerLabel(text, lit) {
   const sprite = new SpriteText(text);
-  sprite.color = lit ? "#f4f1ea" : "#8a847c";
+  sprite.color = lit ? themeColor("--label") : themeColor("--label-dim");
   sprite.textHeight = 7;
   sprite.fontWeight = "600";
   sprite.fontFace = "Avenir Next, Segoe UI, sans-serif";
@@ -314,7 +315,7 @@ function nodeObject(node) {
 
 function linkObject(link) {
   const sprite = new SpriteText(link.label);
-  sprite.color = link.lit ? "#f4f1ea" : "#6d675f";
+  sprite.color = link.lit ? themeColor("--label") : themeColor("--link-dim");
   sprite.textHeight = 6.5;
   sprite.fontFace = "Avenir Next, Segoe UI, sans-serif";
   sprite.material.depthWrite = false;
@@ -553,7 +554,7 @@ function initSamples() {
 
 function initGraph() {
   graph = ForceGraph3D()(document.getElementById("graph"))
-    .backgroundColor("#191A1A")
+    .backgroundColor(themeColor("--bg"))
     .showNavInfo(false)
     .enableNodeDrag(false)
     .nodeLabel("")
@@ -657,6 +658,12 @@ export function resizeOntology() {
     graph.width(box.width).height(box.height);
   }
 }
+
+onThemeChange(() => {
+  if (!graph) return;
+  graph.backgroundColor(themeColor("--bg"));
+  render();
+});
 
 export function mountOntology() {
   if (ontologyMounted) {

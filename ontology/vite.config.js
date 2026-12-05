@@ -15,6 +15,14 @@ export default defineConfig({
       "/ask": "http://127.0.0.1:8767",
       "/overview": "http://127.0.0.1:8767",
       "/board": "http://127.0.0.1:8767",
+      "/race": "http://127.0.0.1:8767",
+      "/news": {
+        target: "http://127.0.0.1:8767",
+        bypass(req) {
+          const path = (req.url || "").split("?")[0];
+          if (path !== "/news") return req.url;
+        },
+      },
     },
   },
   build: {

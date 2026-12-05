@@ -1,4 +1,6 @@
 import Chart from "chart.js/auto";
+import { renderRace, renderTimeline } from "./circuit-board.js";
+import { mountThemeSwitch, onThemeChange, paintChart } from "./theme.js";
 
 const ROLES = [
   { id: "fan", label: "Fan" },
@@ -6,8 +8,6 @@ const ROLES = [
   { id: "race_engineer", label: "Race engineer" },
   { id: "technical_analyst", label: "Technical analyst" },
 ];
-const CAR_ROLES = new Set(["race_engineer", "technical_analyst"]);
-
 const yearEl = document.getElementById("year");
 const meetingEl = document.getElementById("meeting");
 const statusEl = document.getElementById("status");
@@ -19,19 +19,17 @@ const askStatusEl = document.getElementById("ask-status");
 const answerEl = document.getElementById("answer");
 
 let role = "fan";
-let driverNumber = "";
 let requestId = 0;
 let placesChart = null;
-let pointsChart = null;
+let standingsChart = null;
 let lapChart = null;
 let sectorChart = null;
 
 function dropCharts() {
-  for (const chart of [placesChart, pointsChart, lapChart, sectorChart]) {
+  for (const chart of [placesChart, lapChart, sectorChart]) {
     if (chart) chart.destroy();
   }
   placesChart = null;
-  pointsChart = null;
   lapChart = null;
   sectorChart = null;
 }
@@ -156,7 +154,7 @@ function chartScales(horizontal) {
 function drawSigned(canvasId, labels, values) {
   const canvas = document.getElementById(canvasId);
   if (!canvas || !labels.length) return null;
-  return new Chart(canvas, {
+  const chart = new Chart(canvas, {
     type: "bar",
     data: {
       labels,
@@ -175,12 +173,14 @@ function drawSigned(canvasId, labels, values) {
       scales: chartScales(true),
     },
   });
+  paintChart(chart);
+  return chart;
 }
 
 function drawBar(canvasId, labels, values, color) {
   const canvas = document.getElementById(canvasId);
   if (!canvas || !labels.length) return null;
-  return new Chart(canvas, {
+  const chart = new Chart(canvas, {
     type: "bar",
     data: {
       labels,
@@ -197,6 +197,8 @@ function drawBar(canvasId, labels, values, color) {
       },
     },
   });
+  paintChart(chart);
+  return chart;
 }
 
 function drawLaps(laps) {
@@ -220,7 +222,7 @@ function drawLaps(laps) {
     pointRadius: 0,
     borderWidth: 2,
   }));
-  return new Chart(canvas, {
+  const chart = new Chart(canvas, {
     type: "line",
     data: { labels, datasets },
     options: {
@@ -234,12 +236,14 @@ function drawLaps(laps) {
       },
     },
   });
+  paintChart(chart);
+  return chart;
 }
 
 function drawSectors(rows) {
   const canvas = document.getElementById("sector-chart");
   if (!canvas || !rows.length) return null;
-  return new Chart(canvas, {
+  const chart = new Chart(canvas, {
     type: "bar",
     data: {
       labels: rows.map((row) => row.compound),
@@ -260,36 +264,8 @@ function drawSectors(rows) {
       },
     },
   });
-}
-
-function driverField(data) {
-  if (!CAR_ROLES.has(role)) return null;
-  const field = document.createElement("div");
-  field.className = "driver-filter wide";
-  const label = document.createElement("label");
-  label.htmlFor = "driver";
-  label.textContent = "Driver";
-  const select = document.createElement("select");
-  select.id = "driver";
-  for (const driver of data.drivers || []) {
-    const option = document.createElement("option");
-    option.value = String(driver.driver_number);
-    const name = driver.full_name || driver.name_acronym || "";
-    option.textContent = name ? `${driver.driver_number} ${name}` : String(driver.driver_number);
-    select.appendChild(option);
-  }
-  if (data.driver_number != null) {
-    driverNumber = String(data.driver_number);
-    select.value = driverNumber;
-  }
-  select.addEventListener("change", () => {
-    driverNumber = select.value;
-    load();
-  });
-  const wrap = document.createElement("div");
-  wrap.append(label, select);
-  field.appendChild(wrap);
-  return field;
+  paintChart(chart);
+  return chart;
 }
 
 function renderFan(data) {
@@ -357,27 +333,15 @@ function renderJournalist(data) {
     list.appendChild(line);
   }
   if (list.childNodes.length) controlCard.appendChild(list);
-  const points = data.round_points || [];
-  const pointsCard = card("Points this round", notes.round_points);
-  pointsCard.classList.add("wide");
-  pointsCard.appendChild(frame("points-chart", true));
   const board = document.createElement("div");
   board.className = "board";
-  board.append(intro, podiumCard, controlCard, pointsCard);
+  board.append(intro, podiumCard, controlCard);
   viewEl.appendChild(board);
-  pointsChart = drawBar(
-    "points-chart",
-    points.map((row) => row.full_name),
-    points.map((row) => row.points),
-    "#d08a1a",
-  );
 }
 
 function renderEngineer(data) {
   const board = document.createElement("div");
   board.className = "board";
-  const select = driverField(data);
-  if (select) board.appendChild(select);
   const who = data.teammate
     ? `Teammate ${data.teammate.full_name || data.teammate.driver_number}`
     : "No teammate in this session.";
@@ -411,8 +375,6 @@ function renderEngineer(data) {
 function renderAnalyst(data) {
   const board = document.createElement("div");
   board.className = "board";
-  const select = driverField(data);
-  if (select) board.appendChild(select);
   const sectorCard = card("Sector medians", data.note || data.driver?.full_name || "");
   sectorCard.classList.add("wide");
   sectorCard.appendChild(frame("sector-chart"));
@@ -450,6 +412,18 @@ function render(data) {
     (data.years || []).map((year) => ({ value: String(year), label: String(year) })),
   );
   if (data.year != null) yearEl.value = String(data.year);
+  renderTimeline(data.meetings || []);
+  renderRace(data.race);
+  const standings = data.championship || [];
+  document.getElementById("standings-note").textContent = data.standings_note
+    || (standings.length ? "" : "No championship rows for this race.");
+  if (standingsChart) standingsChart.destroy();
+  standingsChart = drawBar(
+    "standings-chart",
+    standings.map((row) => row.full_name),
+    standings.map((row) => row.points_current || 0),
+    "#d08a1a",
+  );
   fillSelect(
     meetingEl,
     (data.season_meetings || []).map((meeting) => ({
@@ -477,7 +451,6 @@ async function load() {
   const params = new URLSearchParams({ role });
   if (yearEl.value) params.set("year", yearEl.value);
   if (meetingEl.value) params.set("meeting_key", meetingEl.value);
-  if (CAR_ROLES.has(role) && driverNumber) params.set("driver_number", driverNumber);
   statusEl.textContent = "Loading…";
   statusEl.classList.remove("error");
   try {
@@ -512,13 +485,9 @@ paintPills();
 
 yearEl.addEventListener("change", () => {
   meetingEl.value = "";
-  driverNumber = "";
   load();
 });
-meetingEl.addEventListener("change", () => {
-  driverNumber = "";
-  load();
-});
+meetingEl.addEventListener("change", load);
 
 document.getElementById("ask-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -531,7 +500,6 @@ document.getElementById("ask-form").addEventListener("submit", async (event) => 
   answerEl.textContent = "";
   const body = { question, personality: role };
   if (meetingEl.value) body.meeting_key = Number(meetingEl.value);
-  if (CAR_ROLES.has(role) && driverNumber) body.driver_number = Number(driverNumber);
   try {
     const response = await fetch("/ask", {
       method: "POST",
@@ -550,4 +518,8 @@ document.getElementById("ask-form").addEventListener("submit", async (event) => 
   }
 });
 
+mountThemeSwitch(document.getElementById("theme-switch"));
+onThemeChange(() => {
+  for (const chart of [placesChart, standingsChart, lapChart, sectorChart]) paintChart(chart);
+});
 load();
