@@ -1,7 +1,7 @@
 {
   "meta": {
     "name": "F1 race debrief",
-    "version": "f1-v2",
+    "version": "f1-v3",
     "purpose": "A race-debrief ontology that links every conceptual node to OpenF1 data, supports four reader roles, and distinguishes race facts from ingestion metadata.",
     "grain": "One row in a fact table is an event, sample, or classification for one session, driver, team, lap, stint, or pit stop.",
     "identity_rules": [
@@ -11,6 +11,9 @@
       "A Lap is identified by (session_key, driver_number, lap_number).",
       "A Stint is identified by (session_key, driver_number, stint_number).",
       "A PitStop is identified by (session_key, driver_number, date).",
+      "A Car is session-scoped: identity is (session_key, driver_number), the same row as its Driver.",
+      "A Sector is identified by (session_key, driver_number, lap_number, sector 1-3).",
+      "Telemetry channels (SpeedTrace, DrivingInputs, PowertrainState, DRSState) share CarData identity and select a subset of its columns.",
       "Time-series facts are identified by session, driver where applicable, and timestamp."
     ],
     "operational_tables": [
@@ -36,9 +39,14 @@
       "what": "Live position, gaps, overtakes, race control, and team radio."
     },
     {
-      "id": "car",
-      "label": "Car",
-      "what": "Laps, tyre stints, pit stops, onboard telemetry, and track location."
+      "id": "car_running",
+      "label": "Car: running",
+      "what": "The car entry, laps, sectors, speed traps, tyre stints, compounds, and pit stops."
+    },
+    {
+      "id": "car_telemetry",
+      "label": "Car: telemetry",
+      "what": "Onboard car data split into speed, driver inputs, powertrain, and DRS channels, plus track location."
     },
     {
       "id": "data_lineage",
@@ -458,8 +466,40 @@
     },
 
     {
+      "id": "Car",
+      "group": "car_running",
+      "table": "openf1_drivers",
+      "description": "One car entered in a session: the race number, the team that runs it, and its livery colour. Every lap, stint, stop, and telemetry sample hangs off this car.",
+      "key": "session_key, driver_number",
+      "data": {
+        "source_table": "openf1_drivers",
+        "primary_key": ["session_key", "driver_number"],
+        "foreign_keys": [
+          {"column": "session_key", "references": "Session.session_key"},
+          {"column": "meeting_key", "references": "Meeting.meeting_key"},
+          {"column": "driver_number", "references": "Driver.driver_number"}
+        ],
+        "dimensions": ["team_name", "team_colour", "name_acronym"],
+        "measures": [],
+        "derived_from": "openf1_drivers rows, one per (session_key, driver_number)"
+      },
+      "attributes": [
+        "session_key", "driver_number", "meeting_key", "team_name",
+        "team_colour", "name_acronym"
+      ],
+      "attribute_details": [
+        {"name": "driver_number", "type": "integer", "role": "key", "description": "Race number painted on the car."},
+        {"name": "session_key", "type": "integer", "role": "key", "description": "Session the car ran in."},
+        {"name": "meeting_key", "type": "integer", "role": "key", "description": "Grand Prix weekend."},
+        {"name": "team_name", "type": "text", "role": "dimension", "description": "Team that runs the car."},
+        {"name": "team_colour", "type": "text", "unit": "hex", "role": "dimension", "description": "Livery colour used in charts."},
+        {"name": "name_acronym", "type": "text", "role": "dimension", "description": "Three-letter code of the driver."}
+      ]
+    },
+
+    {
       "id": "Lap",
-      "group": "car",
+      "group": "car_running",
       "table": "openf1_laps",
       "description": "One driver's lap, with total and sector durations, speed-trap readings, segment data, and pit-out-lap status.",
       "key": "session_key, driver_number, lap_number",
@@ -487,12 +527,103 @@
         "duration_sector_2", "duration_sector_3", "i1_speed", "i2_speed",
         "st_speed", "is_pit_out_lap", "segments_sector_1",
         "segments_sector_2", "segments_sector_3"
+      ],
+      "attribute_details": [
+        {"name": "session_key", "type": "integer", "role": "key", "description": "Session of the lap."},
+        {"name": "driver_number", "type": "integer", "role": "key", "description": "Car that set the lap."},
+        {"name": "lap_number", "type": "integer", "role": "key", "description": "Lap count from the start, 1-based."},
+        {"name": "meeting_key", "type": "integer", "role": "key", "description": "Grand Prix weekend."},
+        {"name": "lap_duration", "type": "double precision", "unit": "s", "role": "measure", "description": "Full lap time."},
+        {"name": "duration_sector_1", "type": "double precision", "unit": "s", "role": "measure", "description": "Sector 1 time."},
+        {"name": "duration_sector_2", "type": "double precision", "unit": "s", "role": "measure", "description": "Sector 2 time."},
+        {"name": "duration_sector_3", "type": "double precision", "unit": "s", "role": "measure", "description": "Sector 3 time."},
+        {"name": "i1_speed", "type": "integer", "unit": "km/h", "role": "measure", "description": "Speed at intermediate 1."},
+        {"name": "i2_speed", "type": "integer", "unit": "km/h", "role": "measure", "description": "Speed at intermediate 2."},
+        {"name": "st_speed", "type": "integer", "unit": "km/h", "role": "measure", "description": "Speed at the speed trap."},
+        {"name": "is_pit_out_lap", "type": "boolean", "role": "dimension", "description": "True when the lap starts in the pit lane."},
+        {"name": "date_start", "type": "timestamptz", "role": "time", "description": "When the lap started."},
+        {"name": "segments_sector_1", "type": "integer[]", "role": "array", "description": "Mini-sector status codes for sector 1."},
+        {"name": "segments_sector_2", "type": "integer[]", "role": "array", "description": "Mini-sector status codes for sector 2."},
+        {"name": "segments_sector_3", "type": "integer[]", "role": "array", "description": "Mini-sector status codes for sector 3."}
+      ]
+    },
+
+    {
+      "id": "Sector",
+      "group": "car_running",
+      "table": "openf1_laps",
+      "description": "One of the three timed parts of a lap, with its duration and the mini-sector status codes inside it.",
+      "key": "session_key, driver_number, lap_number, sector",
+      "data": {
+        "source_table": "openf1_laps",
+        "primary_key": ["session_key", "driver_number", "lap_number", "sector"],
+        "foreign_keys": [
+          {"column": "session_key", "references": "Session.session_key"},
+          {"column": "driver_number", "references": "Driver.driver_number"},
+          {"column": "lap_number", "references": "Lap.lap_number"}
+        ],
+        "dimensions": ["sector"],
+        "measures": ["duration_sector_1", "duration_sector_2", "duration_sector_3"],
+        "array_fields": ["segments_sector_1", "segments_sector_2", "segments_sector_3"],
+        "derived_from": "Unpivot of the three sector columns on openf1_laps",
+        "derived_measures": [
+          {"name": "sector_sum", "formula": "duration_sector_1 + duration_sector_2 + duration_sector_3"},
+          {"name": "sector_delta_to_best", "formula": "duration_sector_n - MIN(duration_sector_n) over the session"}
+        ]
+      },
+      "attributes": [
+        "session_key", "driver_number", "lap_number", "duration_sector_1",
+        "duration_sector_2", "duration_sector_3", "segments_sector_1",
+        "segments_sector_2", "segments_sector_3"
+      ],
+      "attribute_details": [
+        {"name": "lap_number", "type": "integer", "role": "key", "description": "Lap the sector belongs to."},
+        {"name": "duration_sector_1", "type": "double precision", "unit": "s", "role": "measure", "description": "Sector 1 time."},
+        {"name": "duration_sector_2", "type": "double precision", "unit": "s", "role": "measure", "description": "Sector 2 time."},
+        {"name": "duration_sector_3", "type": "double precision", "unit": "s", "role": "measure", "description": "Sector 3 time."},
+        {"name": "segments_sector_1", "type": "integer[]", "role": "array", "description": "Mini-sector codes (yellow, green, purple) for sector 1."},
+        {"name": "segments_sector_2", "type": "integer[]", "role": "array", "description": "Mini-sector codes for sector 2."},
+        {"name": "segments_sector_3", "type": "integer[]", "role": "array", "description": "Mini-sector codes for sector 3."}
+      ]
+    },
+
+    {
+      "id": "SpeedTrap",
+      "group": "car_running",
+      "table": "openf1_laps",
+      "description": "The three fixed speed readings on a lap: intermediate 1, intermediate 2, and the main speed trap.",
+      "key": "session_key, driver_number, lap_number",
+      "data": {
+        "source_table": "openf1_laps",
+        "primary_key": ["session_key", "driver_number", "lap_number"],
+        "foreign_keys": [
+          {"column": "session_key", "references": "Session.session_key"},
+          {"column": "driver_number", "references": "Driver.driver_number"},
+          {"column": "lap_number", "references": "Lap.lap_number"}
+        ],
+        "dimensions": [],
+        "measures": ["i1_speed", "i2_speed", "st_speed"],
+        "derived_from": "Speed columns on openf1_laps",
+        "derived_measures": [
+          {"name": "top_trap_speed", "formula": "MAX(st_speed) per driver per session"},
+          {"name": "trap_delta_to_teammate", "formula": "st_speed - teammate st_speed on the same lap"}
+        ]
+      },
+      "attributes": [
+        "session_key", "driver_number", "lap_number", "i1_speed",
+        "i2_speed", "st_speed"
+      ],
+      "attribute_details": [
+        {"name": "lap_number", "type": "integer", "role": "key", "description": "Lap of the reading."},
+        {"name": "st_speed", "type": "integer", "unit": "km/h", "role": "measure", "description": "Main speed trap, usually at the end of the longest straight."},
+        {"name": "i1_speed", "type": "integer", "unit": "km/h", "role": "measure", "description": "Intermediate 1 speed."},
+        {"name": "i2_speed", "type": "integer", "unit": "km/h", "role": "measure", "description": "Intermediate 2 speed."}
       ]
     },
 
     {
       "id": "Stint",
-      "group": "car",
+      "group": "car_running",
       "table": "openf1_stints",
       "description": "One continuous run on a tyre set, defined by compound, starting tyre age, and inclusive lap range.",
       "key": "session_key, driver_number, stint_number",
@@ -513,12 +644,53 @@
       "attributes": [
         "session_key", "driver_number", "stint_number", "meeting_key",
         "compound", "lap_start", "lap_end", "tyre_age_at_start"
+      ],
+      "attribute_details": [
+        {"name": "session_key", "type": "integer", "role": "key", "description": "Session of the stint."},
+        {"name": "driver_number", "type": "integer", "role": "key", "description": "Car on this tyre set."},
+        {"name": "stint_number", "type": "integer", "role": "key", "description": "Order of the stint in the session, 1-based."},
+        {"name": "meeting_key", "type": "integer", "role": "key", "description": "Grand Prix weekend."},
+        {"name": "compound", "type": "text", "role": "dimension", "description": "Tyre compound fitted for this run."},
+        {"name": "lap_start", "type": "integer", "unit": "lap", "role": "measure", "description": "First lap of the stint."},
+        {"name": "lap_end", "type": "integer", "unit": "lap", "role": "measure", "description": "Last lap of the stint, inclusive."},
+        {"name": "tyre_age_at_start", "type": "integer", "unit": "laps", "role": "measure", "description": "Laps already on the tyres when the stint began."}
+      ]
+    },
+
+    {
+      "id": "TyreCompound",
+      "group": "car_running",
+      "table": "openf1_stints",
+      "description": "The tyre set a car runs on: compound (soft, medium, hard, intermediate, wet) and how old it is on each lap.",
+      "key": "session_key, driver_number, stint_number",
+      "data": {
+        "source_table": "openf1_stints",
+        "primary_key": ["session_key", "driver_number", "stint_number"],
+        "foreign_keys": [
+          {"column": "session_key", "references": "Session.session_key"},
+          {"column": "driver_number", "references": "Driver.driver_number"},
+          {"column": "stint_number", "references": "Stint.stint_number"}
+        ],
+        "dimensions": ["compound"],
+        "measures": ["tyre_age_at_start"],
+        "derived_from": "compound and tyre age columns on openf1_stints",
+        "allowed_values": {"compound": ["SOFT", "MEDIUM", "HARD", "INTERMEDIATE", "WET"]},
+        "derived_measures": [
+          {"name": "tyre_age_on_lap", "formula": "tyre_age_at_start + (lap.lap_number - stint.lap_start)"},
+          {"name": "fresh_set", "formula": "tyre_age_at_start = 0"}
+        ]
+      },
+      "attributes": ["session_key", "driver_number", "stint_number", "compound", "tyre_age_at_start"],
+      "attribute_details": [
+        {"name": "compound", "type": "text", "role": "dimension", "description": "SOFT, MEDIUM, HARD, INTERMEDIATE, or WET."},
+        {"name": "tyre_age_at_start", "type": "integer", "unit": "laps", "role": "measure", "description": "Age of the set when fitted; 0 is a new set."},
+        {"name": "stint_number", "type": "integer", "role": "key", "description": "Stint the set was fitted for."}
       ]
     },
 
     {
       "id": "PitStop",
-      "group": "car",
+      "group": "car_running",
       "table": "openf1_pit",
       "description": "One pit stop, with stationary time, lane time, total pit time, and the lap on which it occurred.",
       "key": "session_key, driver_number, date",
@@ -539,12 +711,22 @@
       "attributes": [
         "session_key", "driver_number", "date", "meeting_key",
         "lap_number", "stop_duration", "lane_duration", "pit_duration"
+      ],
+      "attribute_details": [
+        {"name": "session_key", "type": "integer", "role": "key", "description": "Session of the stop."},
+        {"name": "driver_number", "type": "integer", "role": "key", "description": "Car that stopped."},
+        {"name": "meeting_key", "type": "integer", "role": "key", "description": "Grand Prix weekend."},
+        {"name": "stop_duration", "type": "double precision", "unit": "s", "role": "measure", "description": "Time stationary in the box."},
+        {"name": "lane_duration", "type": "double precision", "unit": "s", "role": "measure", "description": "Time from pit entry to pit exit."},
+        {"name": "pit_duration", "type": "double precision", "unit": "s", "role": "measure", "description": "Total pit time reported by OpenF1."},
+        {"name": "lap_number", "type": "integer", "unit": "lap", "role": "measure", "description": "Lap of the stop."},
+        {"name": "date", "type": "timestamptz", "role": "time", "description": "When the car entered the pit lane."}
       ]
     },
 
     {
       "id": "CarData",
-      "group": "car",
+      "group": "car_telemetry",
       "table": "openf1_car_data",
       "description": "Onboard telemetry for a car at a timestamp: speed, RPM, gear, throttle, brake, and DRS state.",
       "key": "session_key, driver_number, date",
@@ -564,12 +746,147 @@
       "attributes": [
         "session_key", "driver_number", "date", "meeting_key",
         "speed", "rpm", "n_gear", "throttle", "brake", "drs"
+      ],
+      "attribute_details": [
+        {"name": "session_key", "type": "integer", "role": "key", "description": "Session of the sample."},
+        {"name": "driver_number", "type": "integer", "role": "key", "description": "Car that sent the sample."},
+        {"name": "meeting_key", "type": "integer", "role": "key", "description": "Grand Prix weekend."},
+        {"name": "speed", "type": "integer", "unit": "km/h", "role": "measure", "description": "Car speed."},
+        {"name": "throttle", "type": "integer", "unit": "%", "role": "measure", "description": "Throttle pedal, 0 to 100."},
+        {"name": "brake", "type": "integer", "unit": "0/100", "role": "measure", "description": "Brake pedal on (100) or off (0)."},
+        {"name": "rpm", "type": "integer", "unit": "rpm", "role": "measure", "description": "Engine revolutions per minute."},
+        {"name": "n_gear", "type": "integer", "unit": "gear", "role": "measure", "description": "Selected gear, 0 (neutral) to 8."},
+        {"name": "drs", "type": "integer", "unit": "code", "role": "measure", "description": "DRS state code; 10, 12, and 14 mean the flap is open."},
+        {"name": "date", "type": "timestamptz", "role": "time", "description": "Sample time, about 3.7 samples per second."}
+      ]
+    },
+
+    {
+      "id": "SpeedTrace",
+      "group": "car_telemetry",
+      "table": "openf1_car_data",
+      "description": "The car's speed over time, sample by sample, used to find top speed and minimum corner speed.",
+      "key": "session_key, driver_number, date",
+      "data": {
+        "source_table": "openf1_car_data",
+        "primary_key": ["session_key", "driver_number", "date"],
+        "foreign_keys": [
+          {"column": "session_key", "references": "Session.session_key"},
+          {"column": "driver_number", "references": "Driver.driver_number"}
+        ],
+        "dimensions": [],
+        "measures": ["speed"],
+        "temporal": ["date"],
+        "derived_from": "speed column of openf1_car_data",
+        "derived_measures": [
+          {"name": "top_speed", "formula": "MAX(speed) within the lap window"},
+          {"name": "min_corner_speed", "formula": "Local minimum of speed between two braking points"}
+        ],
+        "availability": "May be empty; derived from openf1_car_data, which has no rows yet."
+      },
+      "attributes": ["session_key", "driver_number", "date", "speed"],
+      "attribute_details": [
+        {"name": "speed", "type": "integer", "unit": "km/h", "role": "measure", "description": "Car speed."},
+        {"name": "date", "type": "timestamptz", "role": "time", "description": "Sample time."}
+      ]
+    },
+
+    {
+      "id": "DrivingInputs",
+      "group": "car_telemetry",
+      "table": "openf1_car_data",
+      "description": "What the driver does with the pedals: throttle position and brake application over time.",
+      "key": "session_key, driver_number, date",
+      "data": {
+        "source_table": "openf1_car_data",
+        "primary_key": ["session_key", "driver_number", "date"],
+        "foreign_keys": [
+          {"column": "session_key", "references": "Session.session_key"},
+          {"column": "driver_number", "references": "Driver.driver_number"}
+        ],
+        "dimensions": [],
+        "measures": ["throttle", "brake"],
+        "temporal": ["date"],
+        "derived_from": "throttle and brake columns of openf1_car_data",
+        "derived_measures": [
+          {"name": "full_throttle_share", "formula": "share of samples in the lap with throttle >= 98"},
+          {"name": "braking_points", "formula": "count of samples where brake goes from 0 to 100"}
+        ],
+        "availability": "May be empty; derived from openf1_car_data, which has no rows yet."
+      },
+      "attributes": ["session_key", "driver_number", "date", "throttle", "brake"],
+      "attribute_details": [
+        {"name": "throttle", "type": "integer", "unit": "%", "role": "measure", "description": "Throttle pedal, 0 to 100."},
+        {"name": "brake", "type": "integer", "unit": "0/100", "role": "measure", "description": "Brake pedal on (100) or off (0)."},
+        {"name": "date", "type": "timestamptz", "role": "time", "description": "Sample time."}
+      ]
+    },
+
+    {
+      "id": "PowertrainState",
+      "group": "car_telemetry",
+      "table": "openf1_car_data",
+      "description": "Engine speed and selected gear over time, showing shift points and how hard the power unit is working.",
+      "key": "session_key, driver_number, date",
+      "data": {
+        "source_table": "openf1_car_data",
+        "primary_key": ["session_key", "driver_number", "date"],
+        "foreign_keys": [
+          {"column": "session_key", "references": "Session.session_key"},
+          {"column": "driver_number", "references": "Driver.driver_number"}
+        ],
+        "dimensions": [],
+        "measures": ["rpm", "n_gear"],
+        "temporal": ["date"],
+        "derived_from": "rpm and n_gear columns of openf1_car_data",
+        "derived_measures": [
+          {"name": "gear_shifts", "formula": "count of samples where n_gear changes"},
+          {"name": "peak_rpm", "formula": "MAX(rpm) within the lap window"}
+        ],
+        "availability": "May be empty; derived from openf1_car_data, which has no rows yet."
+      },
+      "attributes": ["session_key", "driver_number", "date", "rpm", "n_gear"],
+      "attribute_details": [
+        {"name": "rpm", "type": "integer", "unit": "rpm", "role": "measure", "description": "Engine revolutions per minute."},
+        {"name": "n_gear", "type": "integer", "unit": "gear", "role": "measure", "description": "Selected gear, 0 to 8."},
+        {"name": "date", "type": "timestamptz", "role": "time", "description": "Sample time."}
+      ]
+    },
+
+    {
+      "id": "DRSState",
+      "group": "car_telemetry",
+      "table": "openf1_car_data",
+      "description": "Whether the rear-wing flap (DRS) is closed, eligible, or open at each sample.",
+      "key": "session_key, driver_number, date",
+      "data": {
+        "source_table": "openf1_car_data",
+        "primary_key": ["session_key", "driver_number", "date"],
+        "foreign_keys": [
+          {"column": "session_key", "references": "Session.session_key"},
+          {"column": "driver_number", "references": "Driver.driver_number"}
+        ],
+        "dimensions": ["drs"],
+        "measures": [],
+        "temporal": ["date"],
+        "derived_from": "drs column of openf1_car_data",
+        "allowed_values": {"drs": {"off": [0, 1], "eligible": [8], "open": [10, 12, 14]}},
+        "derived_measures": [
+          {"name": "drs_open", "formula": "drs IN (10, 12, 14)"},
+          {"name": "drs_open_time", "formula": "seconds per lap with drs_open"}
+        ],
+        "availability": "May be empty; derived from openf1_car_data, which has no rows yet."
+      },
+      "attributes": ["session_key", "driver_number", "date", "drs"],
+      "attribute_details": [
+        {"name": "drs", "type": "integer", "unit": "code", "role": "dimension", "description": "0/1 off, 8 eligible, 10/12/14 open."},
+        {"name": "date", "type": "timestamptz", "role": "time", "description": "Sample time."}
       ]
     },
 
     {
       "id": "Location",
-      "group": "car",
+      "group": "car_telemetry",
       "table": "openf1_location",
       "description": "A car's x, y, and z position on the track at a timestamp.",
       "key": "session_key, driver_number, date",
@@ -589,6 +906,15 @@
       "attributes": [
         "session_key", "driver_number", "date", "meeting_key",
         "x", "y", "z"
+      ],
+      "attribute_details": [
+        {"name": "session_key", "type": "integer", "role": "key", "description": "Session of the sample."},
+        {"name": "driver_number", "type": "integer", "role": "key", "description": "Car being tracked."},
+        {"name": "meeting_key", "type": "integer", "role": "key", "description": "Grand Prix weekend."},
+        {"name": "x", "type": "integer", "unit": "track units", "role": "measure", "description": "Horizontal track position."},
+        {"name": "y", "type": "integer", "unit": "track units", "role": "measure", "description": "Vertical track position."},
+        {"name": "z", "type": "integer", "unit": "track units", "role": "measure", "description": "Elevation."},
+        {"name": "date", "type": "timestamptz", "role": "time", "description": "Sample time."}
       ]
     },
 
@@ -634,6 +960,33 @@
         "http_status", "row_count", "body", "fetched_at"
       ]
     }
+  ],
+
+  "verb_registry": [
+    {"id": "part_of", "label": "is part of", "definition": "The source row belongs inside the target row."},
+    {"id": "held_at", "label": "is held at", "definition": "The event takes place at the venue."},
+    {"id": "races_for", "label": "races for", "definition": "The driver is entered by the team."},
+    {"id": "teammate_of", "label": "is teammate of", "definition": "Two drivers share a team in the same session."},
+    {"id": "maps_to", "label": "is about", "definition": "The source row describes the target row."},
+    {"id": "compares_to", "label": "compares to", "definition": "The two rows are read side by side to show a difference."},
+    {"id": "overtakes", "label": "overtakes", "definition": "The overtaking driver of an overtake."},
+    {"id": "overtaken_by", "label": "is overtaken by", "definition": "The driver who lost the place."},
+    {"id": "impacted_by", "label": "is changed by", "definition": "Conditions in the target change the source."},
+    {"id": "contextualised_by", "label": "is set against", "definition": "The target gives the source its race context at the same moment."},
+    {"id": "ends", "label": "ends", "definition": "The source event closes the target run."},
+    {"id": "impacts", "label": "changes", "definition": "The source event changes the target."},
+    {"id": "produced_by", "label": "is produced by", "definition": "Lineage: the row was produced by the job."},
+    {"id": "source_of", "label": "is a source of", "definition": "Lineage: the raw response feeds the typed row."},
+    {"id": "driven_by", "label": "is driven by", "definition": "The car is driven by the driver in that session."},
+    {"id": "run_by", "label": "is run by", "definition": "The car is entered and operated by the team."},
+    {"id": "measured_on", "label": "is measured on", "definition": "The sample or lap was recorded on that car or lap."},
+    {"id": "split_into", "label": "is split into", "definition": "The lap breaks into timed parts."},
+    {"id": "measured_at", "label": "is measured at", "definition": "The lap has fixed speed readings at set points."},
+    {"id": "fitted_with", "label": "is fitted with", "definition": "The stint runs on that tyre set."},
+    {"id": "records", "label": "records", "definition": "The telemetry sample carries this channel."},
+    {"id": "boosts", "label": "boosts", "definition": "An open DRS flap raises the speed reading."},
+    {"id": "shapes", "label": "shapes", "definition": "The channel explains how the target time or speed came about."},
+    {"id": "places", "label": "places in", "definition": "Track position puts the sample inside a sector."}
   ],
 
   "edges": [
@@ -1052,7 +1405,7 @@
     {
       "from": "CarData",
       "to": "Lap",
-      "verb": "maps_to",
+      "verb": "measured_on",
       "card": "N:1",
       "join": {
         "car_data.session_key": "lap.session_key",
@@ -1068,7 +1421,7 @@
     {
       "from": "Location",
       "to": "Lap",
-      "verb": "maps_to",
+      "verb": "measured_on",
       "card": "N:1",
       "join": {
         "location.session_key": "lap.session_key",
@@ -1078,6 +1431,227 @@
         "from": "location.date",
         "to": "lap.date_start",
         "strategy": "within_lap_window"
+      },
+      "roles": ["technical_analyst"]
+    },
+    {
+      "from": "Car",
+      "to": "Driver",
+      "verb": "driven_by",
+      "card": "1:1",
+      "join": {
+        "car.session_key": "driver.session_key",
+        "car.driver_number": "driver.driver_number"
+      },
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "Car",
+      "to": "Team",
+      "verb": "run_by",
+      "card": "N:1",
+      "join": {
+        "car.session_key": "team.session_key",
+        "car.team_name": "team.team_name"
+      },
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "Lap",
+      "to": "Car",
+      "verb": "measured_on",
+      "card": "N:1",
+      "join": {
+        "lap.session_key": "car.session_key",
+        "lap.driver_number": "car.driver_number"
+      },
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "CarData",
+      "to": "Car",
+      "verb": "measured_on",
+      "card": "N:1",
+      "join": {
+        "car_data.session_key": "car.session_key",
+        "car_data.driver_number": "car.driver_number"
+      },
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "Lap",
+      "to": "Sector",
+      "verb": "split_into",
+      "card": "1:3",
+      "join": {
+        "lap.session_key": "sector.session_key",
+        "lap.driver_number": "sector.driver_number",
+        "lap.lap_number": "sector.lap_number"
+      },
+      "constraint": "lap_duration ~= duration_sector_1 + duration_sector_2 + duration_sector_3",
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "Lap",
+      "to": "SpeedTrap",
+      "verb": "measured_at",
+      "card": "1:1",
+      "join": {
+        "lap.session_key": "speed_trap.session_key",
+        "lap.driver_number": "speed_trap.driver_number",
+        "lap.lap_number": "speed_trap.lap_number"
+      },
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "SpeedTrap",
+      "to": "Sector",
+      "verb": "part_of",
+      "card": "N:1",
+      "join": {
+        "speed_trap.lap_number": "sector.lap_number"
+      },
+      "condition": "i1_speed sits in sector 1, i2_speed in sector 2, st_speed on the main straight",
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "Stint",
+      "to": "TyreCompound",
+      "verb": "fitted_with",
+      "card": "1:1",
+      "join": {
+        "stint.session_key": "tyre.session_key",
+        "stint.driver_number": "tyre.driver_number",
+        "stint.stint_number": "tyre.stint_number"
+      },
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "PitStop",
+      "to": "TyreCompound",
+      "verb": "impacts",
+      "card": "1:1",
+      "join": {
+        "pit.session_key": "tyre.session_key",
+        "pit.driver_number": "tyre.driver_number"
+      },
+      "condition": "pit.lap_number + 1 = next stint.lap_start; the stop fits the next set",
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "TyreCompound",
+      "to": "Lap",
+      "verb": "impacts",
+      "card": "1:N",
+      "join": {
+        "tyre.session_key": "lap.session_key",
+        "tyre.driver_number": "lap.driver_number"
+      },
+      "range_condition": "lap.lap_number BETWEEN stint.lap_start AND stint.lap_end",
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "CarData",
+      "to": "SpeedTrace",
+      "verb": "records",
+      "card": "1:1",
+      "join": {"car_data.date": "speed_trace.date"},
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "CarData",
+      "to": "DrivingInputs",
+      "verb": "records",
+      "card": "1:1",
+      "join": {"car_data.date": "driving_inputs.date"},
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "CarData",
+      "to": "PowertrainState",
+      "verb": "records",
+      "card": "1:1",
+      "join": {"car_data.date": "powertrain.date"},
+      "roles": ["technical_analyst"]
+    },
+    {
+      "from": "CarData",
+      "to": "DRSState",
+      "verb": "records",
+      "card": "1:1",
+      "join": {"car_data.date": "drs.date"},
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "DRSState",
+      "to": "SpeedTrap",
+      "verb": "boosts",
+      "card": "N:1",
+      "join": {
+        "drs.session_key": "speed_trap.session_key",
+        "drs.driver_number": "speed_trap.driver_number"
+      },
+      "temporal_match": {
+        "from": "drs.date",
+        "to": "lap.date_start",
+        "strategy": "within_lap_window"
+      },
+      "condition": "drs IN (10, 12, 14) before the trap",
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "SpeedTrace",
+      "to": "SpeedTrap",
+      "verb": "compares_to",
+      "card": "N:1",
+      "join": {
+        "speed_trace.session_key": "speed_trap.session_key",
+        "speed_trace.driver_number": "speed_trap.driver_number"
+      },
+      "temporal_match": {
+        "from": "speed_trace.date",
+        "to": "lap.date_start",
+        "strategy": "within_lap_window"
+      },
+      "roles": ["technical_analyst"]
+    },
+    {
+      "from": "PowertrainState",
+      "to": "SpeedTrace",
+      "verb": "shapes",
+      "card": "1:1",
+      "join": {"powertrain.date": "speed_trace.date"},
+      "roles": ["technical_analyst"]
+    },
+    {
+      "from": "DrivingInputs",
+      "to": "Sector",
+      "verb": "shapes",
+      "card": "N:1",
+      "join": {
+        "driving_inputs.session_key": "sector.session_key",
+        "driving_inputs.driver_number": "sector.driver_number"
+      },
+      "temporal_match": {
+        "from": "driving_inputs.date",
+        "to": "lap.date_start",
+        "strategy": "within_sector_window"
+      },
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "from": "Location",
+      "to": "Sector",
+      "verb": "places",
+      "card": "N:1",
+      "join": {
+        "location.session_key": "sector.session_key",
+        "location.driver_number": "sector.driver_number"
+      },
+      "temporal_match": {
+        "from": "location.date",
+        "to": "lap.date_start",
+        "strategy": "within_sector_window"
       },
       "roles": ["technical_analyst"]
     },
@@ -1108,6 +1682,8 @@
     {
       "id": "fan",
       "label": "Fan",
+      "brief": "What happened to the drivers they follow.",
+      "uses": "Results, standings, overtakes and team radio. No car data.",
       "entry_points": ["Driver", "Team", "Meeting"],
       "core_question": "What happened to the driver or team I follow?",
       "primary_walk": [
@@ -1122,7 +1698,11 @@
         "Team -> ChampionshipTeam"
       ],
       "stops": ["SessionResult", "ChampionshipDriver", "ChampionshipTeam"],
-      "excluded": ["Lap", "Stint", "PitStop", "CarData", "Location", "Interval", "Position"],
+      "excluded": [
+        "Car", "Lap", "Sector", "SpeedTrap", "Stint", "TyreCompound", "PitStop",
+        "CarData", "SpeedTrace", "DrivingInputs", "PowertrainState", "DRSState",
+        "Location", "Interval", "Position"
+      ],
       "data_priority": [
         "openf1_drivers",
         "openf1_session_result",
@@ -1137,6 +1717,8 @@
     {
       "id": "journalist",
       "label": "Journalist",
+      "brief": "Story of the weekend for a general reader.",
+      "uses": "Adds the grid, weather and race control. No car data.",
       "entry_points": ["Meeting", "Session", "SessionResult"],
       "core_question": "What is the narrative of the weekend?",
       "primary_walk": [
@@ -1152,7 +1734,11 @@
         "Session -> ChampionshipTeam -> Team"
       ],
       "stops": ["SessionResult", "ChampionshipDriver", "ChampionshipTeam"],
-      "excluded": ["Lap", "Stint", "PitStop", "CarData", "Location"],
+      "excluded": [
+        "Car", "Lap", "Sector", "SpeedTrap", "Stint", "TyreCompound", "PitStop",
+        "CarData", "SpeedTrace", "DrivingInputs", "PowertrainState", "DRSState",
+        "Location"
+      ],
       "data_priority": [
         "openf1_meetings",
         "openf1_sessions",
@@ -1170,6 +1756,8 @@
     {
       "id": "race_engineer",
       "label": "Race engineer",
+      "brief": "One car's execution: pace, tyres, stops, and traffic.",
+      "uses": "One car's laps, tyres, pit stops and gaps to rivals.",
       "entry_points": ["Driver", "Team", "Session"],
       "core_question": "How did this car execute the session?",
       "primary_walk": [
@@ -1185,6 +1773,16 @@
         "Driver -> RaceControl -> Position",
         "Driver -> Weather -> Lap",
         "Driver -> TeamRadio",
+        "Car -> Driver",
+        "Car -> Team",
+        "Lap -> Car",
+        "Lap -> Sector",
+        "Lap -> SpeedTrap",
+        "Stint -> TyreCompound",
+        "PitStop -> TyreCompound",
+        "TyreCompound -> Lap",
+        "DRSState -> SpeedTrap",
+        "DrivingInputs -> Sector",
         "Lap -> CarData"
       ],
       "stops": ["SessionResult", "PitStop", "Interval"],
@@ -1207,6 +1805,8 @@
     {
       "id": "technical_analyst",
       "label": "Technical analyst",
+      "brief": "Where time was gained or lost, and how the car behaved.",
+      "uses": "Sectors, speed traps, throttle, braking and DRS.",
       "entry_points": ["Lap", "Stint", "Session"],
       "core_question": "Where was time gained or lost, and how did the car behave?",
       "primary_walk": [
@@ -1219,9 +1819,17 @@
         "Lap -> Position",
         "Stint -> PitStop",
         "PitStop -> Interval",
-        "Driver -> Team -> Driver(teammate)"
+        "Driver -> Team -> Driver(teammate)",
+        "Car -> Lap -> Sector",
+        "Lap -> SpeedTrap -> Sector",
+        "Stint -> TyreCompound -> Lap",
+        "CarData -> SpeedTrace -> SpeedTrap",
+        "CarData -> DrivingInputs -> Sector",
+        "CarData -> PowertrainState -> SpeedTrace",
+        "CarData -> DRSState -> SpeedTrap",
+        "Location -> Sector"
       ],
-      "stops": ["Lap", "Interval", "CarData", "Location"],
+      "stops": ["Lap", "Sector", "SpeedTrap", "Interval", "CarData", "Location"],
       "excluded": [],
       "data_priority": [
         "openf1_laps",
@@ -1298,6 +1906,46 @@
       "definition": "Race-control messages, especially flags and safety cars, aligned with subsequent position and interval changes.",
       "inputs": ["openf1_race_control", "openf1_position", "openf1_intervals"],
       "roles": ["fan", "journalist", "race_engineer"]
+    },
+    {
+      "id": "tyre_degradation",
+      "label": "Tyre degradation",
+      "definition": "How lap time rises as a tyre set ages, per compound, ignoring pit-out laps.",
+      "formula": "slope of lap_duration against tyre_age_on_lap within one stint",
+      "inputs": ["openf1_laps", "openf1_stints"],
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "id": "sector_dominance",
+      "label": "Sector dominance",
+      "definition": "Which car is quickest in each sector, and how far each driver's best sector is from the session best.",
+      "formula": "MIN(duration_sector_n) per driver minus MIN(duration_sector_n) across the session",
+      "inputs": ["openf1_laps"],
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "id": "speed_trap_delta",
+      "label": "Speed trap delta",
+      "definition": "The difference in straight-line speed between two cars at the same trap, a sign of drag level or power.",
+      "formula": "st_speed(car A) - st_speed(car B) on comparable laps",
+      "inputs": ["openf1_laps"],
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "id": "braking_and_throttle",
+      "label": "Braking and throttle",
+      "definition": "Where the driver brakes and how soon they are back to full throttle, compared sector by sector.",
+      "formula": "full_throttle_share and braking_points per sector window",
+      "inputs": ["openf1_car_data", "openf1_laps"],
+      "roles": ["race_engineer", "technical_analyst"]
+    },
+    {
+      "id": "drs_effect",
+      "label": "DRS effect",
+      "definition": "The extra trap speed a car gains on laps where the DRS flap was open before the trap.",
+      "formula": "AVG(st_speed | drs_open) - AVG(st_speed | NOT drs_open)",
+      "inputs": ["openf1_car_data", "openf1_laps"],
+      "roles": ["race_engineer", "technical_analyst"]
     }
   ]
 }

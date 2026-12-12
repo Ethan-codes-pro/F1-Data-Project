@@ -7,14 +7,11 @@ const buttons = [...document.querySelectorAll("#nav > button[data-view]")];
 const views = {
   dashboard: document.getElementById("view-dashboard"),
   ontology: document.getElementById("view-ontology"),
-  news: document.getElementById("view-news"),
 };
 const titles = {
   dashboard: "F1 season",
   ontology: "F1 ontology",
-  news: "F1 news",
 };
-const news = startNews();
 
 function show(name) {
   for (const [id, view] of Object.entries(views)) {
@@ -29,7 +26,6 @@ function show(name) {
     mountOntology();
     requestAnimationFrame(resizeOntology);
   }
-  if (name === "news") news.open();
 }
 
 for (const button of buttons) {
@@ -39,6 +35,7 @@ for (const button of buttons) {
 mountThemeSwitch(document.getElementById("theme-switch"));
 show("dashboard");
 startDashboard();
+startNews();
 window.addEventListener("resize", () => {
   if (!views.ontology.hidden) resizeOntology();
 });

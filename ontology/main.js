@@ -15,28 +15,53 @@ const LAYER_COLORS = {
   weekend: "#2f6fdd",
   field: "#7b4fd1",
   race_craft: "#d08a1a",
-  car: "#2e9e5b",
+  car_running: "#2e9e5b",
+  car_telemetry: "#1f9fa8",
   data_lineage: "#7f93a8",
 };
-const LAYER_Y = [240, 120, 0, -120, -240];
-const PLANE_W = 620;
-const PLANE_D = 210;
-const VERBS = {
-  part_of: { color: "#6ea2ff", label: "is part of" },
-  held_at: { color: "#3dbeb6", label: "is held at" },
-  races_for: { color: "#c084fc", label: "races for" },
-  teammate_of: { color: "#e7c15a", label: "is teammate of" },
-  maps_to: { color: "#f0a04a", label: "is about" },
-  compares_to: { color: "#d4a017", label: "compares to" },
-  overtakes: { color: "#ff8a5b", label: "overtakes" },
-  overtaken_by: { color: "#ff8a5b", label: "is overtaken by" },
-  impacted_by: { color: "#e15b54", label: "is changed by" },
-  contextualised_by: { color: "#7eb6ff", label: "is set against" },
-  ends: { color: "#e15b54", label: "ends" },
-  impacts: { color: "#e15b54", label: "changes" },
-  produced_by: { color: "#9aa7b8", label: "is produced by" },
-  source_of: { color: "#9aa7b8", label: "is a source of" },
+const LAYER_GAP = 120;
+const PLANE_W = 880;
+const PLANE_D = 230;
+const VERB_COLORS = {
+  part_of: "#6ea2ff",
+  held_at: "#3dbeb6",
+  races_for: "#c084fc",
+  teammate_of: "#e7c15a",
+  maps_to: "#f0a04a",
+  compares_to: "#d4a017",
+  overtakes: "#ff8a5b",
+  overtaken_by: "#ff8a5b",
+  impacted_by: "#e15b54",
+  contextualised_by: "#7eb6ff",
+  ends: "#e15b54",
+  impacts: "#e15b54",
+  produced_by: "#9aa7b8",
+  source_of: "#9aa7b8",
+  driven_by: "#c084fc",
+  run_by: "#b48cf0",
+  measured_on: "#5fd0a0",
+  split_into: "#8fd46a",
+  measured_at: "#f2d36b",
+  fitted_with: "#ff9ec4",
+  records: "#4fd2dc",
+  boosts: "#ffb347",
+  shapes: "#a3e635",
+  places: "#7dd3fc",
 };
+const VERBS = Object.fromEntries(
+  (ontology.verb_registry || []).map((verb) => [
+    verb.id,
+    { color: VERB_COLORS[verb.id] || "#9aa7b8", label: verb.label },
+  ]),
+);
+const ROLE_DOTS = {
+  measure: "#f0a04a",
+  dimension: "#c084fc",
+  time: "#6ea2ff",
+  array: "#8fd46a",
+};
+const CARD_ROWS = 5;
+const WALK_ROLES = ["fan", "journalist", "race_engineer", "technical_analyst"];
 const DIM_LINK = "#3c3936";
 const SAMPLES = [
   {
@@ -82,6 +107,33 @@ const SAMPLES = [
     answer: ontology.concept_registry.find((item) => item.id === "incident_context").definition,
     edges: [{ from: "RaceControl", to: "Position", verb: "impacts" }],
   },
+  {
+    question: "How does a tyre set change lap times?",
+    answer: ontology.concept_registry.find((item) => item.id === "tyre_degradation").definition,
+    edges: [
+      { from: "Stint", to: "TyreCompound", verb: "fitted_with" },
+      { from: "PitStop", to: "TyreCompound", verb: "impacts" },
+      { from: "TyreCompound", to: "Lap", verb: "impacts" },
+    ],
+  },
+  {
+    question: "Does DRS show at the speed trap?",
+    answer: ontology.concept_registry.find((item) => item.id === "drs_effect").definition,
+    edges: [
+      { from: "CarData", to: "DRSState", verb: "records" },
+      { from: "DRSState", to: "SpeedTrap", verb: "boosts" },
+      { from: "Lap", to: "SpeedTrap", verb: "measured_at" },
+    ],
+  },
+  {
+    question: "Where does a driver win time in a sector?",
+    answer: ontology.concept_registry.find((item) => item.id === "braking_and_throttle").definition,
+    edges: [
+      { from: "CarData", to: "DrivingInputs", verb: "records" },
+      { from: "DrivingInputs", to: "Sector", verb: "shapes" },
+      { from: "Lap", to: "Sector", verb: "split_into" },
+    ],
+  },
 ];
 
 const banned = new Set(ontology.meta.not_types || []);
@@ -91,11 +143,12 @@ const edges = ontology.edges.filter(
   (edge) => VERBS[edge.verb] && byId.has(edge.from) && byId.has(edge.to),
 );
 
+const topY = ((ontology.layers.length - 1) * LAYER_GAP) / 2;
 const layers = ontology.layers.map((layer, index) => ({
   id: layer.id,
   label: layer.label,
-  color: LAYER_COLORS[layer.id],
-  y: LAYER_Y[index],
+  color: LAYER_COLORS[layer.id] || "#7f93a8",
+  y: topY - index * LAYER_GAP,
   entities: entities.filter((entity) => entity.group === layer.id),
 }));
 const layerById = new Map(layers.map((layer) => [layer.id, layer]));
@@ -122,9 +175,11 @@ function edgeKey(edge) {
 function personalityHighlight(id) {
   const role = ontology.role_registry.find((item) => item.id === id);
   const excluded = new Set(role.excluded || []);
+  const walked = edges.filter((edge) => (edge.roles || []).includes(id));
+  const touched = new Set([...(role.entry_points || []), ...walked.flatMap((edge) => [edge.from, edge.to])]);
   return {
-    entities: new Set(entities.filter((entity) => !excluded.has(entity.id)).map((entity) => entity.id)),
-    edges: new Set(edges.filter((edge) => (edge.roles || []).includes(id)).map(edgeKey)),
+    entities: new Set([...touched].filter((entity) => !excluded.has(entity))),
+    edges: new Set(walked.map(edgeKey)),
   };
 }
 
@@ -164,6 +219,19 @@ function isEmpty(entity) {
   return entity.status === "empty" || /empty/i.test(entity.data?.availability || "");
 }
 
+function cardRows(entity) {
+  const details = (entity.attribute_details || []).filter((item) => item.role !== "key");
+  const rows = details.slice(0, CARD_ROWS).map((item) => ({
+    name: item.name,
+    unit: item.unit || "",
+    color: ROLE_DOTS[item.role] || "#9a948c",
+  }));
+  if (details.length > CARD_ROWS) {
+    rows.push({ name: `+${details.length - CARD_ROWS} more`, unit: "", color: null });
+  }
+  return rows;
+}
+
 function cardMetrics(entity) {
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d");
@@ -172,8 +240,14 @@ function cardMetrics(entity) {
   ctx.font = "14px Avenir Next, Segoe UI, sans-serif";
   const badgeW = ctx.measureText(badgeText(entity)).width + 16;
   const noteW = isEmpty(entity) ? ctx.measureText("Table exists, no rows.").width : 0;
-  const pixelW = Math.ceil(Math.max(nameW, badgeW, noteW) + 28);
-  const pixelH = isEmpty(entity) ? 86 : 62;
+  ctx.font = "13px Avenir Next, Segoe UI, sans-serif";
+  const rows = cardRows(entity);
+  const rowW = rows.reduce(
+    (widest, row) => Math.max(widest, ctx.measureText(row.name).width + ctx.measureText(row.unit).width + 34),
+    0,
+  );
+  const pixelW = Math.ceil(Math.max(nameW, badgeW, noteW, rowW) + 28);
+  const pixelH = (isEmpty(entity) ? 86 : 62) + (rows.length ? rows.length * 17 + 8 : 0);
   return { pixelW, pixelH };
 }
 
@@ -229,6 +303,23 @@ function makeCard(layout, color, lit) {
   if (empty) {
     ctx.fillStyle = themeColor("--card-muted");
     ctx.fillText("Table exists, no rows.", 12, 74);
+  }
+  ctx.font = "13px Avenir Next, Segoe UI, sans-serif";
+  let rowY = (empty ? 86 : 62) + 10;
+  for (const row of cardRows(entity)) {
+    if (row.color) {
+      ctx.beginPath();
+      ctx.arc(17, rowY - 4, 3.5, 0, Math.PI * 2);
+      ctx.fillStyle = row.color;
+      ctx.fill();
+    }
+    ctx.fillStyle = empty ? themeColor("--card-muted") : themeColor("--card-ink");
+    ctx.fillText(row.name, 26, rowY);
+    if (row.unit) {
+      ctx.fillStyle = themeColor("--card-muted");
+      ctx.fillText(row.unit, pixelW - 12 - ctx.measureText(row.unit).width, rowY);
+    }
+    rowY += 17;
   }
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -405,7 +496,7 @@ function render() {
       0,
     );
   } else {
-    graph.cameraPosition({ x: 0, y: 330, z: 760 }, { x: 0, y: 0, z: 0 }, 0);
+    graph.cameraPosition({ x: 0, y: 420, z: 1040 }, { x: 0, y: 0, z: 0 }, 0);
     cameraReady = true;
   }
   paintWalkStatus();
@@ -441,7 +532,29 @@ function onNodeHover(node) {
     { text: entity.description },
     { text: entity.table, meta: true },
     { text: entity.key, meta: true },
+    ...attributeLines(entity),
   ]);
+}
+
+const ROLE_HEADINGS = [
+  ["measure", "Measures"],
+  ["dimension", "Dimensions"],
+  ["time", "Time"],
+  ["array", "Arrays"],
+];
+
+function attributeLines(entity) {
+  const details = (entity.attribute_details || []).filter((item) => item.role !== "key");
+  const lines = [];
+  for (const [role, heading] of ROLE_HEADINGS) {
+    const names = details
+      .filter((item) => item.role === role)
+      .map((item) => (item.unit ? `${item.name} (${item.unit})` : item.name));
+    if (names.length) lines.push({ text: `${heading}: ${names.join(", ")}`, meta: true });
+  }
+  const derived = (entity.data?.derived_measures || []).map((item) => item.name);
+  if (derived.length) lines.push({ text: `Derived: ${derived.join(", ")}`, meta: true });
+  return lines;
 }
 
 function walkLine(edge) {
@@ -479,10 +592,11 @@ function paintWalkStatus() {
   }
   if (activePersonality) {
     const role = ontology.role_registry.find((item) => item.id === activePersonality);
-    walkStatus.textContent = role.label;
+    const lit = personalityHighlight(activePersonality);
+    walkStatus.textContent = `${role.label}: ${role.brief} Lights ${lit.entities.size} of ${entities.length} types and ${lit.edges.size} links.`;
     return;
   }
-  walkStatus.textContent = "All types";
+  walkStatus.textContent = "All types. Pick a reader to see the part of the map they use.";
 }
 
 function paintAnswer() {
@@ -518,11 +632,20 @@ function showWalk(answer, edgeList) {
 
 function initWalks() {
   const host = document.getElementById("walks");
-  for (const role of ontology.role_registry) {
+  for (const role of ontology.role_registry.filter((item) => WALK_ROLES.includes(item.id))) {
     const button = document.createElement("button");
     button.type = "button";
+    button.className = "walk-card";
     button.dataset.id = role.id;
-    button.textContent = role.label;
+    const name = document.createElement("strong");
+    name.textContent = role.label;
+    const question = document.createElement("span");
+    question.className = "walk-question";
+    question.textContent = role.core_question;
+    const uses = document.createElement("span");
+    uses.className = "walk-uses";
+    uses.textContent = role.uses || "";
+    button.append(name, question, uses);
     button.addEventListener("click", () => {
       activePersonality = activePersonality === role.id ? null : role.id;
       answerHighlight = null;

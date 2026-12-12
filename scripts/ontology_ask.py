@@ -28,20 +28,14 @@ ONTOLOGY_PATH = ROOT / "ontology_f1.json"
 HOST = "127.0.0.1"
 PORT = 8767
 
-VERBS = ("part_of", "maps_to", "impacts")
 PUBLIC_ROLES = ("fan", "journalist", "race_engineer", "technical_analyst")
 CAR_ROLES = ("race_engineer", "technical_analyst")
-ROLE_BRIEFS = {
-    "fan": "What happened to the drivers they follow.",
-    "journalist": "Story of the weekend for a general reader.",
-    "race_engineer": "One car's execution: pace, tyres, stops, and traffic.",
-    "technical_analyst": "Where time was gained or lost, and how the car behaved.",
-}
 _RADIO_NOTE = "Recording URLs only. No transcript was stored, so do not quote the radio."
 _EMPTY_TELEMETRY = "Telemetry was not loaded."
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 
 _ontology: dict[str, Any] = {}
+_verbs: set[str] = set()
 _entity_ids: set[str] = set()
 _edge_keys: set[tuple[str, str, str]] = set()
 _roles: dict[str, dict[str, Any]] = {}
@@ -55,15 +49,16 @@ _race_focus_cache: dict[int, tuple[float, dict[str, Any]]] = {}
 
 
 def load_ontology() -> None:
-    global _ontology, _entity_ids, _edge_keys, _roles
+    global _ontology, _verbs, _entity_ids, _edge_keys, _roles
     _ontology = json.loads(ONTOLOGY_PATH.read_text())
+    _verbs = {verb["id"] for verb in _ontology.get("verb_registry") or []}
     _entity_ids = {entity["id"] for entity in _ontology["entities"]}
     banned = set(_ontology.get("meta", {}).get("not_types") or [])
     _entity_ids -= banned
     _edge_keys = set()
     for edge in _ontology["edges"]:
         verb = edge.get("verb")
-        if verb not in VERBS:
+        if verb not in _verbs:
             continue
         if edge["from"] not in _entity_ids or edge["to"] not in _entity_ids:
             continue
@@ -85,6 +80,10 @@ def _schema_for_prompt() -> dict[str, Any]:
         }
         if entity.get("status"):
             row["status"] = entity["status"]
+        if entity.get("attribute_details"):
+            row["attributes"] = _attribute_summary(entity)
+        if entity["id"] in _empty_entity_ids():
+            row["availability"] = "Table exists, no rows."
         entities.append(row)
     edges = [
         {"from": edge["from"], "to": edge["to"], "verb": edge["verb"], "note": edge.get("note"), "on": edge.get("on") or []}
@@ -94,15 +93,90 @@ def _schema_for_prompt() -> dict[str, Any]:
     return {
         "meta": _ontology["meta"],
         "entities": entities,
-        "verb_registry": _ontology["verb_registry"],
+        "verb_registry": _ontology.get("verb_registry") or [],
         "edges": edges,
         "concept_registry": _ontology["concept_registry"],
     }
 
 
+def _attribute_summary(entity: dict[str, Any]) -> list[dict[str, str]]:
+    rows = []
+    for item in entity.get("attribute_details") or []:
+        if item.get("role") == "key":
+            continue
+        row = {"name": item["name"], "role": item.get("role", "")}
+        if item.get("unit"):
+            row["unit"] = item["unit"]
+        rows.append(row)
+    return rows
+
+
+def _empty_entity_ids() -> list[str]:
+    """Types whose source table may have no rows, such as telemetry derived from openf1_car_data."""
+    return [
+        entity["id"]
+        for entity in _ontology["entities"]
+        if entity["id"] in _entity_ids
+        and (entity.get("status") == "empty" or "empty" in str((entity.get("data") or {}).get("availability", "")).lower())
+    ]
+
+
+_DEMO_DIR = ROOT / "demo"
+_DEMO_RESERVED = {"select", "order", "limit", "offset"}
+_demo_cache: dict[str, Any] | None = None
+
+
+def _demo_mode() -> bool:
+    return os.environ.get("DEMO_MODE", "").strip() == "1"
+
+
+def _demo_snapshot() -> dict[str, Any]:
+    """Season rows from demo/snapshot.json, written by scripts/build_demo_snapshot.py."""
+    global _demo_cache
+    if _demo_cache is None:
+        path = _DEMO_DIR / "snapshot.json"
+        if not path.exists():
+            raise RuntimeError("DEMO_MODE=1 but demo/snapshot.json is missing. Run scripts/build_demo_snapshot.py")
+        _demo_cache = json.loads(path.read_text())
+    return _demo_cache
+
+
+def _demo_match(value: Any, condition: str) -> bool:
+    if condition == "not.is.null":
+        return value is not None
+    if condition.startswith("eq."):
+        return value is not None and str(value) == condition[3:]
+    if condition.startswith("in.(") and condition.endswith(")"):
+        return value is not None and str(value) in condition[4:-1].split(",")
+    raise ValueError(f"Demo mode does not support the filter {condition}")
+
+
+def _demo_rows(table: str, params: dict[str, str]) -> list[dict[str, Any]]:
+    """The PostgREST query subset this server uses, run against the snapshot rows."""
+    rows = list(_demo_snapshot()["tables"].get(table, []))
+    for column, condition in params.items():
+        if column not in _DEMO_RESERVED:
+            rows = [row for row in rows if _demo_match(row.get(column), condition)]
+    for part in reversed([item for item in (params.get("order") or "").split(",") if item]):
+        column, _, direction = part.partition(".")
+        present = [row for row in rows if row.get(column) is not None]
+        present.sort(key=lambda row: row[column], reverse=direction.startswith("desc"))
+        rows = present + [row for row in rows if row.get(column) is None]
+    rows = rows[int(params.get("offset") or 0) :]
+    if params.get("limit"):
+        rows = rows[: int(params["limit"])]
+    select = params.get("select")
+    if select and select != "*":
+        columns = select.split(",")
+        rows = [{column: row.get(column) for column in columns} for row in rows]
+    return rows
+
+
 def stored_meetings() -> list[dict[str, Any]]:
     """Race weekends already loaded into openf1_meetings."""
     global _meetings_cache
+    if _demo_mode():
+        return _demo_rows("openf1_meetings", {"select": _MEETING_COLUMNS, "order": "year.asc,date_start.asc"})
     now = time.time()
     if _meetings_cache is not None and now - _meetings_cache[0] < 120:
         return _meetings_cache[1]
@@ -127,6 +201,8 @@ def stored_meetings() -> list[dict[str, Any]]:
 
 
 def _rest(table: str, params: dict[str, str]) -> list[dict[str, Any]]:
+    if _demo_mode():
+        return _demo_rows(table, params)
     url = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
     key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     if not url or not key:
@@ -277,6 +353,8 @@ def _empty_race(note: str) -> dict[str, Any]:
         "points": [],
         "rotation": None,
         "sectors": [],
+        "speed_traps": {},
+        "sector_best": [],
         "standings": [],
         "standings_note": note,
         "finish": [],
@@ -311,6 +389,8 @@ def season_races(year: int | None) -> list[dict[str, Any]]:
 
 def _circuit_geometry(url: str | None) -> dict[str, Any]:
     empty = {"points": [], "times": [], "rotation": None}
+    if _demo_mode():
+        return _demo_snapshot().get("circuits", {}).get(url or "") or empty
     if not url or not str(url).startswith("https://api.multiviewer.app/"):
         return empty
     cached = _circuit_cache.get(url)
@@ -484,8 +564,9 @@ def _split_outline(
 
 _LAP_COLUMNS = (
     "driver_number,lap_number,lap_duration,duration_sector_1,"
-    "duration_sector_2,duration_sector_3,is_pit_out_lap"
+    "duration_sector_2,duration_sector_3,i1_speed,i2_speed,st_speed,is_pit_out_lap"
 )
+_TRAPS = (("i1", "i1_speed"), ("i2", "i2_speed"), ("st", "st_speed"))
 
 
 def _session_laps(session_key: int) -> list[dict[str, Any]]:
@@ -499,13 +580,37 @@ def _session_laps(session_key: int) -> list[dict[str, Any]]:
     )
 
 
-def _named_flying(session_key: int) -> tuple[list[dict[str, Any]], dict[int, str]]:
-    flying = _flying_laps(_session_laps(session_key))
+def _named_flying(session_key: int) -> tuple[list[dict[str, Any]], dict[int, str], list[dict[str, Any]]]:
+    laps = _session_laps(session_key)
+    flying = _flying_laps(laps)
     if not flying:
-        return [], {}
+        return [], {}, laps
     numbers = {int(lap["driver_number"]) for lap in flying}
     names = _with_known_names(_names(_session_drivers(session_key)), numbers)
-    return flying, names
+    return flying, names, laps
+
+
+def _speed_traps(laps: list[dict[str, Any]], names: dict[int, str]) -> dict[str, Any]:
+    """Top reading at each fixed speed point, from every lap including in- and out-laps."""
+    traps: dict[str, Any] = {}
+    for key, column in _TRAPS:
+        best: tuple[float, int] | None = None
+        for lap in laps:
+            value = _positive(lap.get(column))
+            if value is None or lap.get("driver_number") is None:
+                continue
+            if best is None or value > best[0]:
+                best = (value, int(lap["driver_number"]))
+        if best is None:
+            traps[key] = None
+            continue
+        number = best[1]
+        traps[key] = {
+            "speed": round(best[0]),
+            "driver_number": number,
+            "full_name": names.get(number) or _lookup_name(number) or f"#{number}",
+        }
+    return traps
 
 
 def _sector_cards(
@@ -612,15 +717,16 @@ def race_focus(meeting_key: int) -> dict[str, Any]:
     finish_note = "No race result for this meeting."
     race_flying: list[dict[str, Any]] = []
     race_names: dict[int, str] = {}
+    race_laps: list[dict[str, Any]] = []
     if race is not None and race.get("session_key") is not None:
         race_key = int(race["session_key"])
         finish = _finish_order(race_key)
         finish_note = "" if finish else "No classified results for this race."
-        race_flying, race_names = _named_flying(race_key)
+        race_flying, race_names, race_laps = _named_flying(race_key)
     quali_flying: list[dict[str, Any]] = []
     quali_names: dict[int, str] = {}
     if qualifying is not None and qualifying.get("session_key") is not None:
-        quali_flying, quali_names = _named_flying(int(qualifying["session_key"]))
+        quali_flying, quali_names, _quali_laps = _named_flying(int(qualifying["session_key"]))
     race_stats = _sector_stats(race_flying, race_names)
     quali_stats = _sector_stats(quali_flying, quali_names)
     points = geometry["points"]
@@ -642,6 +748,8 @@ def race_focus(meeting_key: int) -> dict[str, Any]:
         "points": points,
         "rotation": geometry["rotation"],
         "sectors": _sector_cards(pieces, race_stats, quali_stats),
+        "speed_traps": _speed_traps(race_laps, race_names),
+        "sector_best": race_stats["best"],
         "standings": standings,
         "standings_note": standings_note,
         "finish": finish,
@@ -666,6 +774,8 @@ def _bind_race(
 
 
 def _page(table: str, params: dict[str, str], limit: int) -> list[dict[str, Any]]:
+    if _demo_mode():
+        return _demo_rows(table, {**params, "limit": str(limit)})
     url = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
     key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     if not url or not key:
@@ -688,6 +798,8 @@ def _page(table: str, params: dict[str, str], limit: int) -> list[dict[str, Any]
 
 
 def _count_rows(table: str, params: dict[str, str]) -> int:
+    if _demo_mode():
+        return len(_demo_rows(table, {key: value for key, value in params.items() if key != "select"}))
     url = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
     key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     if not url or not key:
@@ -1433,7 +1545,7 @@ def _frame(ctx: dict[str, Any], role: str, drivers: list[dict[str, Any]]) -> dic
     return {
         "role": role,
         "label": _roles[role]["label"],
-        "brief": ROLE_BRIEFS[role],
+        "brief": _roles[role].get("brief") or "",
         "years": ctx["years"],
         "year": ctx["year"],
         "season_meetings": ctx["season_meetings"],
@@ -1668,7 +1780,10 @@ def _role_context(role_id: str) -> dict[str, Any]:
     for entity in _ontology["entities"]:
         if entity["id"] not in _entity_ids or entity["id"] in excluded:
             continue
-        entities.append({"id": entity["id"], "description": entity["description"], "table": entity["table"]})
+        row = {"id": entity["id"], "description": entity["description"], "table": entity["table"]}
+        if entity.get("attribute_details"):
+            row["attributes"] = _attribute_summary(entity)
+        entities.append(row)
     edges = []
     for edge in _ontology["edges"]:
         if role_id not in (edge.get("roles") or []):
@@ -1710,7 +1825,7 @@ def _role_system_prompt(role_id: str) -> str:
     excluded = ", ".join(role.get("excluded") or []) or "none"
     walk = "; ".join(role.get("primary_walk") or [])
     lines = [
-        f"You are the {role['label']}. {ROLE_BRIEFS[role_id]}",
+        f"You are the {role['label']}. {role.get('brief') or ''}".rstrip(),
         f"Core question: {role.get('core_question')}",
         f"Primary walk: {walk}.",
         f"Do not base the answer on these types: {excluded}.",
@@ -1720,11 +1835,12 @@ def _role_system_prompt(role_id: str) -> str:
         "Use the fact pack for lap times, gaps, quotes, incidents, and results. Do not invent those.",
         "When the fact pack does not cover the question, you may use general F1 knowledge, and you must say so in that sentence.",
         "Team radio has no transcript, so do not invent quotes.",
-        "If car data or location is not loaded, say the table exists and has no rows.",
+        "If car data or location is not loaded, say the table exists and has no rows. "
+        f"That also applies to the types built on them: {', '.join(_empty_entity_ids())}.",
         "Do not mention openf1_api_responses or openf1_ingest_jobs.",
         "Reply with one JSON object and no markdown:",
         '{"answer":"...", "entities":["TypeId"], "edges":[{"from":"TypeId","to":"TypeId","verb":"part_of"}]}',
-        "entities must be type ids from the ontology. verb is part_of, maps_to, or impacts.",
+        "entities must be type ids from the ontology. verb must be the verb of an ontology edge.",
         "edges must be copied from the ontology edges. The answer names the types and edges it used.",
     ]
     return "\n".join(lines)
@@ -1740,10 +1856,11 @@ def _system_prompt() -> str:
             "Do not invent lap times, gaps, quotes, incidents, or results that are not in the rows.",
             "Do not mention openf1_api_responses or openf1_ingest_jobs.",
             "Rows join through each edge's on list: from.column = to.column.",
-            "If CarData or Location is part of the answer, say the table exists and has no rows.",
+            "If any of these types is part of the answer, say its table exists and has no rows: "
+            f"{', '.join(_empty_entity_ids())}.",
             "Reply with one JSON object and no markdown:",
             '{"answer":"...", "entities":["TypeId"], "edges":[{"from":"TypeId","to":"TypeId","verb":"part_of"}]}',
-            "entities must be type ids from the ontology. verb is part_of, maps_to, or impacts.",
+            "entities must be type ids from the ontology. verb must be an id from verb_registry.",
             "edges must be copied from the ontology edges. The answer names the types and edges it used.",
         ]
     )
@@ -1992,6 +2109,12 @@ def _story_card(item: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def news_feed(limit: int) -> dict[str, Any]:
+    if _demo_mode():
+        path = _DEMO_DIR / "news.json"
+        if not path.exists():
+            raise RuntimeError("DEMO_MODE=1 but demo/news.json is missing. Run scripts/build_demo_snapshot.py")
+        stories = json.loads(path.read_text()).get("stories") or []
+        return {"stories": stories[:limit], "credit": "Demo stories written from OpenF1 race results."}
     key = os.environ.get("NEWS_API_KEY", "").strip()
     if not key:
         raise RuntimeError("Set NEWS_API_KEY in .env")

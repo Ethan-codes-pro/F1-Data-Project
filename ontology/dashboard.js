@@ -1,5 +1,6 @@
 import Chart from "chart.js/auto";
-import { renderRace, renderTimeline } from "./circuit-board.js";
+import { mountCar } from "./car-model.js";
+import { renderRace } from "./circuit-board.js";
 import { onThemeChange, paintChart } from "./theme.js";
 
 const yearEl = document.getElementById("year");
@@ -7,6 +8,7 @@ const meetingEl = document.getElementById("meeting");
 const typeEl = document.getElementById("session-type");
 const statusEl = document.getElementById("dash-status");
 let standingsChart;
+let carView;
 
 function fillSelect(select, options, placeholder) {
   const current = select.value;
@@ -57,8 +59,8 @@ function render(data) {
   document.getElementById("count-sessions").textContent = data.counts.sessions;
   document.getElementById("count-drivers").textContent = data.counts.drivers;
   document.getElementById("count-results").textContent = data.counts.results;
-  renderTimeline(data.meetings || []);
   renderRace(data.race);
+  carView.update(data.race);
 
   const standings = data.standings || [];
   document.getElementById("standings-note").textContent = data.notes?.standings || "";
@@ -108,6 +110,11 @@ async function load() {
 }
 
 export function startDashboard() {
+  carView = mountCar(
+    document.getElementById("car-view"),
+    document.getElementById("car-note"),
+    document.getElementById("car-sectors"),
+  );
   yearEl.addEventListener("change", () => {
     meetingEl.value = "";
     typeEl.value = "";

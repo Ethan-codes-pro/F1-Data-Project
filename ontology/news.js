@@ -1,6 +1,5 @@
 const statusEl = document.getElementById("news-status");
 const listEl = document.getElementById("news-list");
-let loaded = false;
 
 function formatDate(value) {
   if (!value) return "";
@@ -63,8 +62,8 @@ async function load() {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Could not load news");
     statusEl.textContent = "";
+    if (data.credit) document.getElementById("news-credit").textContent = data.credit;
     render(data.stories || []);
-    loaded = true;
   } catch (error) {
     statusEl.textContent = error.message;
     statusEl.classList.add("error");
@@ -73,9 +72,5 @@ async function load() {
 
 export function startNews() {
   document.getElementById("news-refresh").addEventListener("click", load);
-  return {
-    open() {
-      if (!loaded) load();
-    },
-  };
+  load();
 }

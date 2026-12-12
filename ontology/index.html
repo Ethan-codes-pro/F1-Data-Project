@@ -58,9 +58,9 @@
       min-height: 100%;
       margin-left: var(--nav);
     }
-    #view-dashboard, #view-news { padding: 28px 28px 48px; }
+    #view-dashboard { padding: 28px 28px 48px; }
     #view-ontology { display: grid; grid-template-columns: 1fr 320px; height: 100vh; }
-    #view-ontology[hidden], #view-dashboard[hidden], #view-news[hidden] { display: none; }
+    #view-ontology[hidden], #view-dashboard[hidden] { display: none; }
     #graph { position: relative; min-width: 0; height: 100%; }
     #panel {
       position: relative;
@@ -81,7 +81,11 @@
       letter-spacing: 0.04em;
       text-transform: uppercase;
     }
-    #walks { display: flex; flex-wrap: wrap; gap: 6px; }
+    #walks { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .walk-card { display: flex; flex-direction: column; gap: 3px; padding: 8px; text-align: left; }
+    .walk-card strong { font-size: 14px; font-weight: 600; }
+    .walk-question { font-size: 12px; line-height: 1.3; }
+    .walk-uses { color: var(--muted); font-size: 12px; line-height: 1.3; }
     button, select {
       border: 1px solid var(--line);
       background: transparent;
@@ -131,10 +135,29 @@
       gap: 12px;
       margin-top: 12px;
     }
-    .timeline { list-style: none; margin: 0; padding: 0; max-height: 420px; overflow: auto; }
-    .timeline li { padding: 8px 0; border-bottom: 1px solid var(--line); }
-    .timeline .when { color: var(--muted); font-size: 13px; }
-    .cancelled { color: var(--danger); }
+    .car-frame { position: relative; height: 280px; overflow: hidden; }
+    .car-frame canvas { position: absolute; inset: 0; width: 100% !important; height: 100% !important; }
+    .car-tag {
+      position: absolute;
+      z-index: 2;
+      margin: 0;
+      padding: 2px 6px;
+      transform: translate(-50%, -115%);
+      opacity: 0.92;
+      background: var(--raised);
+      border: 1px solid var(--chip);
+      border-left: 3px solid var(--chip);
+      color: var(--ink);
+      font-size: 12px;
+      line-height: 1.25;
+      white-space: nowrap;
+      pointer-events: none;
+    }
+    .car-tag[hidden] { display: none; }
+    .car-tag strong { display: block; font-size: 13px; }
+    .car-tag span { color: var(--muted); }
+    .car-sectors { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 8px 0 0; padding: 0; list-style: none; font-size: 13px; }
+    .car-dot { display: inline-block; width: 9px; height: 9px; margin-right: 6px; border-radius: 50%; }
     .chart-frame {
       position: relative;
       width: 100%;
@@ -180,8 +203,16 @@
     #tip p:last-child { margin-bottom: 0; }
     #tip .meta { color: var(--muted); font-size: 13px; }
     #dash-status, #news-status.error { color: var(--danger); }
-    .news-list { display: flex; flex-direction: column; gap: 12px; margin-top: 16px; max-width: 720px; }
-    .news-list h2 { font-size: 18px; }
+    #news { margin-top: 28px; }
+    .news-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .news-head h2 { margin: 0; font-size: 20px; }
+    .news-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+      gap: 12px;
+      margin-top: 12px;
+    }
+    .news-list h2 { font-size: 17px; }
     .news-meta { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
     .news-list a { color: var(--ink); }
     #news-credit { margin-top: 18px; }
@@ -196,7 +227,6 @@
     <p>F1 data</p>
     <button type="button" data-view="dashboard" aria-current="page">Dashboard</button>
     <button type="button" data-view="ontology">Ontology</button>
-    <button type="button" data-view="news">News</button>
     <div id="theme-switch"></div>
   </nav>
 
@@ -244,17 +274,28 @@
         <div class="chart-frame"><canvas id="standings-chart"></canvas></div>
       </article>
       <article class="card">
-        <h2>Meetings</h2>
-        <ul class="timeline" id="timeline"></ul>
+        <h2>The car</h2>
+        <p class="note" id="car-note"></p>
+        <div id="car-view" class="car-frame"></div>
+        <ul id="car-sectors" class="car-sectors" aria-label="Best race sector times"></ul>
       </article>
     </div>
+    <section id="news" aria-labelledby="news-title">
+      <div class="news-head">
+        <h2 id="news-title">Latest news</h2>
+        <button type="button" id="news-refresh">Refresh</button>
+      </div>
+      <p class="note" id="news-status"></p>
+      <div id="news-list" class="news-list"></div>
+      <p class="note" id="news-credit">Stories from <a href="https://grandprixpicks.com">Grand Prix Picks</a>.</p>
+    </section>
   </section>
 
   <section id="view-ontology" class="view" hidden>
     <div id="graph"></div>
     <aside id="panel">
       <h1>Ontology</h1>
-      <p class="walk-label">Highlight walk</p>
+      <p class="walk-label">Who reads the map</p>
       <div id="walks"></div>
       <p id="walk-status"></p>
       <p class="walk-label">Sample traversals</p>
@@ -270,13 +311,6 @@
     </aside>
   </section>
 
-  <section id="view-news" class="view" hidden>
-    <h1>News</h1>
-    <button type="button" id="news-refresh">Refresh</button>
-    <p class="note" id="news-status"></p>
-    <div id="news-list" class="news-list"></div>
-    <p class="note" id="news-credit">Stories from <a href="https://grandprixpicks.com">Grand Prix Picks</a>.</p>
-  </section>
   <div id="tip" hidden></div>
   <script type="module" src="./shell.js"></script>
 </body>
