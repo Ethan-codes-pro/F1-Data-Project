@@ -1,0 +1,119 @@
+{
+  "tables": {
+    "openf1_meetings": [
+      {
+        "meeting_key": 10,
+        "year": 2024,
+        "meeting_name": "Test Grand Prix",
+        "meeting_official_name": "Test Grand Prix",
+        "country_name": "Testland",
+        "location": "Testville",
+        "circuit_short_name": "Test Circuit",
+        "circuit_image": null,
+        "circuit_info_url": null,
+        "date_start": "2024-05-01T00:00:00+00:00",
+        "date_end": "2024-05-03T00:00:00+00:00",
+        "is_cancelled": false
+      }
+    ],
+    "openf1_sessions": [
+      {
+        "session_key": 100,
+        "meeting_key": 10,
+        "year": 2024,
+        "session_name": "Qualifying",
+        "session_type": "Qualifying",
+        "date_start": "2024-05-02T00:00:00+00:00"
+      },
+      {
+        "session_key": 101,
+        "meeting_key": 10,
+        "year": 2024,
+        "session_name": "Race",
+        "session_type": "Race",
+        "date_start": "2024-05-03T00:00:00+00:00"
+      }
+    ],
+    "openf1_drivers": [
+      {
+        "session_key": 101,
+        "driver_number": 1,
+        "full_name": "Max Verstappen",
+        "first_name": "Max",
+        "last_name": "Verstappen",
+        "name_acronym": "VER",
+        "broadcast_name": "M VERSTAPPEN",
+        "team_name": "Red Bull Racing",
+        "team_colour": "3671C6"
+      },
+      {
+        "session_key": 101,
+        "driver_number": 4,
+        "full_name": "Lando Norris",
+        "first_name": "Lando",
+        "last_name": "Norris",
+        "name_acronym": "NOR",
+        "broadcast_name": "L NORRIS",
+        "team_name": "McLaren",
+        "team_colour": "FF8000"
+      }
+    ],
+    "openf1_session_result": [
+      {"session_key": 101, "driver_number": 1, "position": 1, "dnf": false, "dns": false, "dsq": false},
+      {"session_key": 101, "driver_number": 4, "position": 2, "dnf": false, "dns": false, "dsq": false}
+    ],
+    "openf1_starting_grid": [
+      {"session_key": 100, "position": 1, "driver_number": 1, "lap_duration": 80.1},
+      {"session_key": 100, "position": 2, "driver_number": 4, "lap_duration": 80.4}
+    ],
+    "openf1_championship_drivers": [
+      {"session_key": 101, "driver_number": 1, "position_current": 1, "points_current": 100, "points_start": 90},
+      {"session_key": 101, "driver_number": 4, "position_current": 2, "points_current": 80, "points_start": 70}
+    ],
+    "openf1_championship_teams": [],
+    "openf1_laps": [
+      {
+        "session_key": 101,
+        "driver_number": 1,
+        "lap_number": 2,
+        "lap_duration": 81.2,
+        "duration_sector_1": 27.1,
+        "duration_sector_2": 28.0,
+        "duration_sector_3": 26.1,
+        "i1_speed": 280,
+        "i2_speed": 250,
+        "st_speed": 310,
+        "is_pit_out_lap": false
+      },
+      {
+        "session_key": 101,
+        "driver_number": 4,
+        "lap_number": 2,
+        "lap_duration": 81.8,
+        "duration_sector_1": 27.4,
+        "duration_sector_2": 28.2,
+        "duration_sector_3": 26.2,
+        "i1_speed": 278,
+        "i2_speed": 248,
+        "st_speed": 308,
+        "is_pit_out_lap": false
+      }
+    ],
+    "openf1_stints": [
+      {"session_key": 101, "driver_number": 1, "stint_number": 1, "compound": "MEDIUM", "lap_start": 1, "lap_end": 20, "tyre_age_at_start": 0},
+      {"session_key": 101, "driver_number": 4, "stint_number": 1, "compound": "MEDIUM", "lap_start": 1, "lap_end": 18, "tyre_age_at_start": 0}
+    ],
+    "openf1_pit": [],
+    "openf1_overtakes": [],
+    "openf1_race_control": [
+      {"session_key": 101, "date": "2024-05-03T12:00:00+00:00", "category": "Flag", "message": "GREEN FLAG", "flag": "GREEN", "scope": "Track", "driver_number": null, "lap_number": 1}
+    ],
+    "openf1_weather": [
+      {"session_key": 101, "air_temperature": 24.0, "track_temperature": 36.0, "humidity": 40.0, "rainfall": 0, "wind_speed": 1.2}
+    ],
+    "openf1_team_radio": [],
+    "openf1_car_data": [],
+    "openf1_location": []
+  },
+  "circuits": {}
+}
