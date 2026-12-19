@@ -10,6 +10,7 @@ const ROLES = [
 ];
 const yearEl = document.getElementById("year");
 const meetingEl = document.getElementById("meeting");
+const driverEl = document.getElementById("driver");
 const statusEl = document.getElementById("status");
 const sessionNoteEl = document.getElementById("session-note");
 const titleEl = document.getElementById("title");
@@ -219,7 +220,7 @@ function drawLaps(laps) {
     borderColor: colors[index % colors.length],
     backgroundColor: colors[index % colors.length],
     spanGaps: false,
-    pointRadius: 0,
+    pointRadius: labels.length < 3 ? 3 : 0,
     borderWidth: 2,
   }));
   const chart = new Chart(canvas, {
@@ -380,7 +381,7 @@ function renderAnalyst(data) {
   sectorCard.appendChild(frame("sector-chart"));
   const context = card(
     "Conditions",
-    [data.weather_line, data.telemetry_note].filter(Boolean).join(" "),
+    [data.weather_line, data.telemetry_note].filter(Boolean).join(" · "),
   );
   board.append(sectorCard, context);
   viewEl.appendChild(board);
@@ -432,6 +433,14 @@ function render(data) {
     })),
   );
   if (data.meeting?.meeting_key != null) meetingEl.value = String(data.meeting.meeting_key);
+  fillSelect(
+    driverEl,
+    (data.drivers || []).map((driver) => ({
+      value: String(driver.driver_number),
+      label: `${driver.driver_number} ${driver.full_name || driver.name_acronym || ""}`.trim(),
+    })),
+  );
+  if (data.driver_number != null) driverEl.value = String(data.driver_number);
   viewEl.replaceChildren();
   if (!data.session) {
     const empty = document.createElement("p");
@@ -451,6 +460,7 @@ async function load() {
   const params = new URLSearchParams({ role });
   if (yearEl.value) params.set("year", yearEl.value);
   if (meetingEl.value) params.set("meeting_key", meetingEl.value);
+  if (driverEl.value) params.set("driver_number", driverEl.value);
   statusEl.textContent = "Loading…";
   statusEl.classList.remove("error");
   try {
@@ -485,9 +495,14 @@ paintPills();
 
 yearEl.addEventListener("change", () => {
   meetingEl.value = "";
+  driverEl.value = "";
   load();
 });
-meetingEl.addEventListener("change", load);
+meetingEl.addEventListener("change", () => {
+  driverEl.value = "";
+  load();
+});
+driverEl.addEventListener("change", load);
 
 document.getElementById("ask-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -500,6 +515,7 @@ document.getElementById("ask-form").addEventListener("submit", async (event) => 
   answerEl.textContent = "";
   const body = { question, personality: role };
   if (meetingEl.value) body.meeting_key = Number(meetingEl.value);
+  if (driverEl.value) body.driver_number = Number(driverEl.value);
   try {
     const response = await fetch("/ask", {
       method: "POST",

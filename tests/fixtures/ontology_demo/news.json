@@ -1,0 +1,10 @@
+{
+  "stories": [
+    {
+      "id": "demo-1",
+      "headline": "Test Grand Prix recap",
+      "body": "A short demo story.",
+      "status": "published"
+    }
+  ]
+}

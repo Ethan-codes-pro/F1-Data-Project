@@ -7,13 +7,24 @@ An editor call then combines their answers. The OpenRouter key never leaves this
 from __future__ import annotations
 
 import json
-import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-import httpx
 from postgrest.exceptions import APIError
+
+from openf1.facts import (
+    EMPTY_TELEMETRY,
+    RADIO_NOTE,
+    label_drivers,
+    label_overtakes,
+    public_driver,
+    public_meeting,
+    public_session,
+    summarize_weather,
+    telemetry_status,
+)
+from openf1.openrouter import chat
 
 PERSONALITIES: tuple[dict[str, str], ...] = (
     {
@@ -42,8 +53,13 @@ _LAP_COLUMNS = (
     "session_key,driver_number,lap_number,lap_duration,duration_sector_1,"
     "duration_sector_2,duration_sector_3,i1_speed,i2_speed,st_speed,is_pit_out_lap"
 )
-_EMPTY_TELEMETRY = "Telemetry was not loaded."
-_RADIO_NOTE = "Recording URLs only. No transcript was stored, so do not quote the radio."
+_public_meeting = public_meeting
+_public_session = public_session
+_public_driver = public_driver
+_label_drivers = label_drivers
+_label_overtakes = label_overtakes
+_EMPTY_TELEMETRY = EMPTY_TELEMETRY
+_RADIO_NOTE = RADIO_NOTE
 
 
 def run_debrief(
@@ -484,39 +500,24 @@ def _combine(question: str, context: dict[str, Any], answers: dict[str, str]) ->
     return _chat(system, user)
 
 
+
 def _chat(system: str, user: str) -> str:
-    key = os.environ.get("OPENROUTER_API_KEY", "").strip()
-    base = os.environ.get("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
-    model = os.environ.get("OPENROUTER_MODEL", "nvidia/nemotron-3.5-super-vl:free").strip()
-    if not key:
-        raise RuntimeError("Set OPENROUTER_API_KEY in .env")
-    payload = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ],
-        "temperature": 0.3,
-        "max_tokens": 1200,
-    }
-    headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
-    last_error = "OpenRouter request failed"
-    for _attempt in range(3):
-        response = httpx.post(f"{base}/chat/completions", headers=headers, json=payload, timeout=120)
-        if response.status_code == 429:
-            last_error = "OpenRouter rate limit"
-            time.sleep(2)
-            continue
-        body = response.json()
-        if response.status_code != 200:
-            err = body.get("error", body)
-            message = err.get("message") if isinstance(err, dict) else str(err)
-            raise RuntimeError(str(message)[:500])
-        content = body["choices"][0]["message"].get("content")
-        if not content:
-            raise RuntimeError("OpenRouter returned an empty answer")
-        return str(content).strip()
-    raise RuntimeError(last_error)
+    return chat(system, user, temperature=0.3, max_tokens=1200)
+
+
+def _weather_summary(supabase: Any, session_key: int) -> dict[str, Any]:
+    rows = _rows(
+        supabase,
+        "openf1_weather",
+        "air_temperature,track_temperature,humidity,rainfall,wind_speed,wind_direction",
+        filters={"session_key": session_key},
+        limit=1000,
+    )
+    return summarize_weather(rows)
+
+
+def _telemetry_status(supabase: Any, table: str, session_key: int) -> dict[str, Any]:
+    return telemetry_status(_count(supabase, table, session_key=session_key))
 
 
 def _execute(query: Any) -> Any:
@@ -566,33 +567,6 @@ def _count(supabase: Any, table: str, **filters: Any) -> int:
         query = query.eq(key, value)
     result = _execute(query.limit(1))
     return int(result.count or 0)
-
-
-def _telemetry_status(supabase: Any, table: str, session_key: int) -> dict[str, Any]:
-    count = _count(supabase, table, session_key=session_key)
-    if count == 0:
-        return {"loaded": False, "note": _EMPTY_TELEMETRY}
-    return {"loaded": True, "rows": count}
-
-
-def _weather_summary(supabase: Any, session_key: int) -> dict[str, Any]:
-    rows = _rows(
-        supabase,
-        "openf1_weather",
-        "air_temperature,track_temperature,humidity,rainfall,wind_speed,wind_direction",
-        filters={"session_key": session_key},
-        limit=1000,
-    )
-    if not rows:
-        return {"rows": 0}
-    summary: dict[str, Any] = {"rows": len(rows)}
-    for key in ("air_temperature", "track_temperature", "humidity", "wind_speed"):
-        values = [row[key] for row in rows if isinstance(row.get(key), (int, float))]
-        if values:
-            summary[f"{key}_min"] = min(values)
-            summary[f"{key}_max"] = max(values)
-    summary["rainfall"] = any(row.get("rainfall") not in (None, 0) for row in rows)
-    return summary
 
 
 def _edge_samples(supabase: Any, table: str, columns: str, filters: dict[str, Any]) -> dict[str, Any]:
@@ -701,67 +675,6 @@ def _best_laps(laps: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "lap_duration": duration,
             }
     return list(best.values())
-
-
-def _label_drivers(
-    rows: list[dict[str, Any]],
-    names: dict[int, str],
-    *,
-    only: set[int] | None = None,
-) -> list[dict[str, Any]]:
-    labeled = []
-    for row in rows:
-        number = row.get("driver_number")
-        if only is not None and number not in only:
-            continue
-        labeled.append({**row, "driver_name": names.get(number)})
-    return labeled
-
-
-def _label_overtakes(rows: list[dict[str, Any]], names: dict[int, str]) -> list[dict[str, Any]]:
-    labeled = []
-    for row in rows:
-        labeled.append(
-            {
-                **row,
-                "overtaking_driver": names.get(row.get("overtaking_driver_number")),
-                "overtaken_driver": names.get(row.get("overtaken_driver_number")),
-            }
-        )
-    return labeled
-
-
-def _public_meeting(meeting: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "meeting_key": meeting.get("meeting_key"),
-        "year": meeting.get("year"),
-        "meeting_name": meeting.get("meeting_name"),
-        "location": meeting.get("location"),
-        "circuit_short_name": meeting.get("circuit_short_name"),
-        "date_start": meeting.get("date_start"),
-    }
-
-
-def _public_session(session: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "session_key": session.get("session_key"),
-        "session_name": session.get("session_name"),
-        "session_type": session.get("session_type"),
-        "date_start": session.get("date_start"),
-    }
-
-
-def _public_driver(driver: dict[str, Any] | None) -> dict[str, Any] | None:
-    if driver is None:
-        return None
-    return {
-        "driver_number": driver.get("driver_number"),
-        "full_name": driver.get("full_name"),
-        "name_acronym": driver.get("name_acronym"),
-        "team_name": driver.get("team_name"),
-        "team_colour": driver.get("team_colour"),
-        "headshot_url": driver.get("headshot_url"),
-    }
 
 
 def _dump(payload: dict[str, Any]) -> str:

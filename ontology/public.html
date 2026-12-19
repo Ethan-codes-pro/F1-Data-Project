@@ -50,7 +50,8 @@
       letter-spacing: 0.04em;
       text-transform: uppercase;
     }
-    #filters, .driver-filter { display: flex; flex-wrap: wrap; gap: 16px; margin: 18px 0; }
+    #filters { display: flex; flex-wrap: wrap; gap: 16px; margin: 18px 0; }
+    .driver-filter { display: block; }
     #pills { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 18px; }
     button, select {
       border: 1px solid var(--line);
@@ -163,6 +164,10 @@
         <div>
           <label for="meeting">Meeting</label>
           <select id="meeting" name="meeting"></select>
+        </div>
+        <div class="driver-filter">
+          <label for="driver">Driver</label>
+          <select id="driver" name="driver"></select>
         </div>
       </form>
       <div id="pills" role="group" aria-label="Views"></div>
